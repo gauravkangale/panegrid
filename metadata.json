@@ -1,0 +1,6 @@
+{
+  "name": "PaneGrid",
+  "description": "Multi-cell browser workspace for browsing, organizing, and interacting with multiple live URLs simultaneously.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
