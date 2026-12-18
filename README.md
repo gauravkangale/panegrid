@@ -1,20 +1,23 @@
 <div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+  <img src=".github/assets/readme-header.svg" alt="PaneGrid project header" width="100%" />
+  <h1>PaneGrid</h1>
+  <p>An experimental multi-pane workspace with browser cells and layout controls.</p>
+  <p><code>React · TypeScript · Express · Gemini</code></p>
+  <p><a href="#overview">Overview</a> · <a href="#quick-start">Quick start</a></p>
 </div>
 
-# Run and deploy your AI Studio app
+---
 
-This contains everything you need to run your app locally.
+## Overview
 
-View your app in AI Studio: https://ai.studio/apps/274a754b-ee27-42ac-bfb1-b68c388a518c
+[Browser cells](src/components/BrowserCell.tsx) and the [control sidebar](src/components/ControlSidebar.tsx) make up the workspace. The [Express server](server.ts) supports Gemini features.
 
-## Run Locally
+## Quick start
 
-**Prerequisites:**  Node.js
+```sh
+npm ci
+cp .env.example .env.local
+npm run dev
+```
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Set `GEMINI_API_KEY` in `.env.local`; do not commit the key. Use `npm run lint` for TypeScript checks. [Original AI Studio prototype](https://ai.studio/apps/274a754b-ee27-42ac-bfb1-b68c388a518c) (access may be required).
