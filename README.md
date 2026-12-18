@@ -1,9 +1,9 @@
 <div align="center">
-  <img src=".github/assets/readme-header.svg" alt="PaneGrid project header" width="100%" />
+  <img src=".github/assets/readme-header.svg" alt="A wall of windows overlooking a blue city" width="100%" />
   <h1>PaneGrid</h1>
   <p>An experimental multi-pane workspace with browser cells and layout controls.</p>
-  <p><code>React · TypeScript · Express · Gemini</code></p>
-  <p><a href="#overview">Overview</a> · <a href="#quick-start">Quick start</a></p>
+  <p><sub>React · TypeScript · Express · Gemini</sub></p>
+  <p><a href="#overview">Overview</a> &nbsp;·&nbsp; <a href="#quick-start">Quick start</a></p>
 </div>
 
 ---
