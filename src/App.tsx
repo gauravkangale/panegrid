@@ -380,6 +380,11 @@ export default function App() {
     const handleMessage = (event: MessageEvent) => {
       const data = event.data;
       if (!data || typeof data !== 'object' || typeof data.cellId !== 'string') return;
+      // Sandboxed proxy documents have an opaque origin; validate the actual sender.
+      const frame = Array.from(document.querySelectorAll<HTMLElement>('[data-cell-id]'))
+        .find((cell) => cell.dataset.cellId === data.cellId)?.querySelector('iframe');
+      if (!frame || event.source !== frame.contentWindow) return;
+
 
       if (data.type === 'PANEGRID_NAVIGATE' && typeof data.url === 'string') {
         navigateCell(data.cellId, data.url);

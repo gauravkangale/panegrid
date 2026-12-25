@@ -1,7 +1,6 @@
 import express from 'express';
 import type { Request, Response } from 'express';
-import dns from 'node:dns/promises';
-import net from 'node:net';
+import { safeFetch, resolvePublicUrl } from './secure-fetch.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -10,74 +9,22 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-function isPrivateIp(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase();
-    if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-    if (normalized.startsWith('fe80')) return true;
-    if (normalized.startsWith('::ffff:')) {
-      return isPrivateIp(normalized.slice(7));
-    }
-    return false;
-  }
-  return true;
+async function validateExternalUrl(rawUrl: string): Promise<URL> {
+  const timer = AbortSignal.timeout(4000);
+  return new Promise((accept, reject) => {
+    const aborted = () => reject(timer.reason);
+    timer.addEventListener('abort', aborted, { once: true });
+    resolvePublicUrl(rawUrl).then(result => accept(result.url), reject)
+      .finally(() => timer.removeEventListener('abort', aborted));
+  });
 }
 
-async function validateExternalUrl(rawUrl: string): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new Error('Invalid URL format.');
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Only http and https URLs are supported.');
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal'
-  ) {
-    throw new Error('Local and internal network addresses are blocked.');
-  }
-
-  if (net.isIP(host)) {
-    if (isPrivateIp(host)) {
-      throw new Error('Private IP addresses are blocked.');
-    }
-    return parsed;
-  }
-
-  const resolved = await dns.lookup(host, { all: true });
-  if (!resolved.length) {
-    throw new Error('Could not resolve hostname.');
-  }
-  for (const entry of resolved) {
-    if (isPrivateIp(entry.address)) {
-      throw new Error('Resolved address points to a restricted network.');
-    }
-  }
-  return parsed;
+function safeScriptString(value: string): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 function escapeHtml(text: string): string {
@@ -117,7 +64,7 @@ function unwrapSearchRedirect(raw: string): string {
 }
 
 function buildHeadShimScript(cellId: string): string {
-  const safeCellId = JSON.stringify(cellId);
+  const safeCellId = safeScriptString(cellId);
   return `<script>
 (function() {
   var CELL_ID = ${safeCellId};
@@ -158,8 +105,8 @@ function buildHeadShimScript(cellId: string): string {
 }
 
 function buildBridgeScript(cellId: string, finalUrl: string): string {
-  const safeCellId = JSON.stringify(cellId);
-  const safeFinalUrl = JSON.stringify(finalUrl);
+  const safeCellId = safeScriptString(cellId);
+  const safeFinalUrl = safeScriptString(finalUrl);
   return `
 <script>
 (function() {
@@ -414,17 +361,15 @@ async function fetchYouTubeHtml(targetUrl: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(targetUrl, {
+    const response = await safeFetch(targetUrl, {
       method: 'GET',
-      redirect: 'follow',
       signal: controller.signal,
       headers: {
         'User-Agent': BROWSER_UA,
         'Accept-Language': 'en-US,en;q=0.9',
-        Cookie: 'CONSENT=YES+cb; SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg',
       },
     });
-    const buf = await readResponseWithLimit(response);
+    const buf = response.body;
     return buf.toString('utf-8');
   } finally {
     clearTimeout(timer);
@@ -889,15 +834,14 @@ function renderProxyFallbackHtml(title: string, message: string, targetUrl: stri
 </html>`;
 }
 
-async function fetchRemoteResource(rawUrl: string): Promise<{ response: globalThis.Response; finalUrl: string }> {
+async function fetchRemoteResource(rawUrl: string): Promise<{ response: Awaited<ReturnType<typeof safeFetch>>; finalUrl: string }> {
   const validated = await validateExternalUrl(rawUrl);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
 
   try {
-    const response = await fetch(validated.href, {
+    const response = await safeFetch(validated.href, {
       method: 'GET',
-      redirect: 'follow',
       signal: controller.signal,
       headers: {
         'User-Agent': BROWSER_UA,
@@ -907,40 +851,10 @@ async function fetchRemoteResource(rawUrl: string): Promise<{ response: globalTh
     });
 
     const finalUrl = response.url || validated.href;
-    await validateExternalUrl(finalUrl);
     return { response, finalUrl };
   } finally {
     clearTimeout(timer);
   }
-}
-
-async function readResponseWithLimit(response: globalThis.Response): Promise<Buffer> {
-  const contentLength = Number(response.headers.get('content-length') || 0);
-  if (contentLength > MAX_BODY_BYTES) {
-    throw new Error('Response exceeded the 5MB safety limit.');
-  }
-
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const arr = await response.arrayBuffer();
-    return Buffer.from(arr);
-  }
-
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > MAX_BODY_BYTES) {
-        await reader.cancel();
-        throw new Error('Response exceeded the 5MB safety limit.');
-      }
-      chunks.push(value);
-    }
-  }
-  return Buffer.concat(chunks);
 }
 
 async function startServer() {
@@ -980,10 +894,9 @@ async function startServer() {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
       try {
-        let response = await fetch(parsed.href, {
+        let response = await safeFetch(parsed.href, {
           method: 'HEAD',
-          redirect: 'follow',
-          signal: controller.signal,
+              signal: controller.signal,
           headers: { 'User-Agent': BROWSER_UA },
         });
         if (
@@ -993,10 +906,9 @@ async function startServer() {
           response.status === 429 ||
           response.status === 501
         ) {
-          response = await fetch(parsed.href, {
+          response = await safeFetch(parsed.href, {
             method: 'GET',
-            redirect: 'follow',
-            signal: controller.signal,
+                  signal: controller.signal,
             headers: { 'User-Agent': BROWSER_UA },
           });
         }
@@ -1021,13 +933,18 @@ async function startServer() {
         clearTimeout(timer);
       }
     } catch {
-      res.json({ direct: true });
+      res.json({ direct: false });
     }
   });
 
   app.get('/api/proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const cellId = typeof req.query.cellId === 'string' ? req.query.cellId : 'cell-1';
+    const cellId = typeof req.query.cellId === 'string' ? req.query.cellId.slice(0, 128) : 'cell-1';
+    // Also isolate proxied HTML when the endpoint is visited directly, not just in an iframe.
+    res.setHeader('Content-Security-Policy', "sandbox allow-scripts allow-forms allow-popups allow-presentation; frame-ancestors 'self'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'no-store');
 
     if (!rawUrl) {
       res.status(400).type('text/html').send(
@@ -1051,7 +968,7 @@ async function startServer() {
 
       const { response, finalUrl } = await fetchRemoteResource(parsed.href);
       const contentType = (response.headers.get('content-type') || 'text/html').toLowerCase();
-      const buf = await readResponseWithLimit(response);
+      const buf = response.body;
 
       if (!response.ok) {
         res.status(200).type('text/html; charset=utf-8').send(
@@ -1142,7 +1059,7 @@ async function startServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to load the requested page.';
       res.status(200).type('text/html; charset=utf-8').send(
-        renderProxyFallbackHtml('Could Not Load Page', msg, rawUrl, cellId),
+        renderProxyFallbackHtml('Could Not Load Page', msg, '', cellId),
       );
     }
   });
