@@ -1,0 +1,11 @@
+.git
+node_modules
+dist
+coverage
+.firebase
+.firebaserc
+firebase.json
+.env
+.env.*
+*.log
+.DS_Store

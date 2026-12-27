@@ -1,7 +1,8 @@
 import express from 'express';
 import type { Request, Response } from 'express';
-import dns from 'node:dns/promises';
-import net from 'node:net';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
+import { MAX_BODY_BYTES, parseExternalUrl, resolvePublicAddress, safeFetch } from './src/server/safeFetch.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -10,74 +11,25 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const proxyNonce = new AsyncLocalStorage<string>();
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-function isPrivateIp(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase();
-    if (normalized === '::1' || normalized === '::') return true;
-    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-    if (normalized.startsWith('fe80')) return true;
-    if (normalized.startsWith('::ffff:')) {
-      return isPrivateIp(normalized.slice(7));
-    }
-    return false;
-  }
-  return true;
+async function validateExternalUrl(rawUrl: string): Promise<URL> {
+  const parsed = parseExternalUrl(rawUrl);
+  await resolvePublicAddress(parsed);
+  return parsed;
 }
 
-async function validateExternalUrl(rawUrl: string): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    throw new Error('Invalid URL format.');
-  }
+function safeScriptValue(value: string): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
 
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Only http and https URLs are supported.');
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal'
-  ) {
-    throw new Error('Local and internal network addresses are blocked.');
-  }
-
-  if (net.isIP(host)) {
-    if (isPrivateIp(host)) {
-      throw new Error('Private IP addresses are blocked.');
-    }
-    return parsed;
-  }
-
-  const resolved = await dns.lookup(host, { all: true });
-  if (!resolved.length) {
-    throw new Error('Could not resolve hostname.');
-  }
-  for (const entry of resolved) {
-    if (isPrivateIp(entry.address)) {
-      throw new Error('Resolved address points to a restricted network.');
-    }
-  }
-  return parsed;
+function bridgeTag(): string {
+  const nonce = proxyNonce.getStore();
+  if (!nonce) throw new Error('Proxy response is missing a security nonce.');
+  return `<script nonce="${nonce}">`;
 }
 
 function escapeHtml(text: string): string {
@@ -117,8 +69,8 @@ function unwrapSearchRedirect(raw: string): string {
 }
 
 function buildHeadShimScript(cellId: string): string {
-  const safeCellId = JSON.stringify(cellId);
-  return `<script>
+  const safeCellId = safeScriptValue(cellId);
+  return `${bridgeTag()}
 (function() {
   var CELL_ID = ${safeCellId};
   try {
@@ -158,10 +110,10 @@ function buildHeadShimScript(cellId: string): string {
 }
 
 function buildBridgeScript(cellId: string, finalUrl: string): string {
-  const safeCellId = JSON.stringify(cellId);
-  const safeFinalUrl = JSON.stringify(finalUrl);
+  const safeCellId = safeScriptValue(cellId);
+  const safeFinalUrl = safeScriptValue(finalUrl);
   return `
-<script>
+${bridgeTag()}
 (function() {
   var CELL_ID = ${safeCellId};
   var FINAL_URL = ${safeFinalUrl};
@@ -218,7 +170,8 @@ function buildBridgeScript(cellId: string, finalUrl: string): string {
     var form = e.target;
     if (!form || form.tagName !== 'FORM') return;
     var method = (form.getAttribute('method') || 'get').toLowerCase();
-    if (method !== 'get') return;
+    e.preventDefault();
+    if (method !== 'get' || form.querySelector('input[type=password],input[type=file]')) return;
     try {
       var action = form.getAttribute('action') || FINAL_URL;
       var target = new URL(action, FINAL_URL);
@@ -414,7 +367,7 @@ async function fetchYouTubeHtml(targetUrl: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(targetUrl, {
+    const response = await safeFetch(targetUrl, {
       method: 'GET',
       redirect: 'follow',
       signal: controller.signal,
@@ -821,7 +774,7 @@ async function handleYouTubeProxy(parsed: URL, cellId: string): Promise<string> 
 function renderProxyFallbackHtml(title: string, message: string, targetUrl: string, cellId: string): string {
   const safeTitle = escapeHtml(title);
   const safeMsg = escapeHtml(message);
-  const safeUrl = escapeHtml(targetUrl);
+  const safeUrl = /^https?:\/\//i.test(targetUrl) ? escapeHtml(targetUrl) : '';
   const searchUrl = targetUrl
     ? `https://www.google.com/search?q=${encodeURIComponent(targetUrl.replace(/^https?:\/\//, '').split('/')[0])}`
     : '';
@@ -895,7 +848,7 @@ async function fetchRemoteResource(rawUrl: string): Promise<{ response: globalTh
   const timer = setTimeout(() => controller.abort(), 12000);
 
   try {
-    const response = await fetch(validated.href, {
+    const response = await safeFetch(validated.href, {
       method: 'GET',
       redirect: 'follow',
       signal: controller.signal,
@@ -946,7 +899,38 @@ async function readResponseWithLimit(response: globalThis.Response): Promise<Buf
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json());
+  app.use(express.json({ limit: '16kb' }));
+  // Public service: bounded concurrency/rate and no executable third-party HTML.
+  let activeRequests = 0;
+  let requestCount = 0;
+  let windowStarted = Date.now();
+  app.use(['/api/can-embed', '/api/proxy'], (req, res, next) => {
+    if (Date.now() - windowStarted >= 60_000) { windowStarted = Date.now(); requestCount = 0; }
+    if (activeRequests >= 12 || requestCount >= 180) {
+      res.setHeader('Retry-After', '10');
+      res.status(429).send('PaneGrid is busy. Try again shortly.');
+      return;
+    }
+    activeRequests++; requestCount++;
+    let released = false;
+    const release = () => { if (!released) { released = true; activeRequests--; } };
+    res.on('close', release); res.on('finish', release);
+    const nonce = randomBytes(18).toString('base64');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()');
+    if (req.originalUrl.startsWith('/api/proxy')) {
+      res.setHeader('Content-Security-Policy', [
+        'sandbox allow-scripts allow-forms allow-popups',
+        "default-src 'none'", `script-src 'nonce-${nonce}'`, "script-src-attr 'none'",
+        "style-src 'unsafe-inline' https: http:", 'img-src https: http: data:',
+        'font-src https: http: data:', "connect-src 'none'", "object-src 'none'",
+        "frame-src 'none'", "frame-ancestors 'self'", "form-action 'none'", 'base-uri https: http:',
+      ].join('; '));
+    }
+    proxyNonce.run(nonce, next);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
@@ -965,8 +949,8 @@ async function startServer() {
 
       if (
         ((host === 'www.google.com' || host === 'google.com') && parsed.searchParams.get('igu') === '1') ||
-        (host.includes('youtube.com') && parsed.pathname.startsWith('/embed/')) ||
-        (host.includes('openstreetmap.org') && parsed.pathname.includes('/export/embed.html'))
+        ((host === 'youtube.com' || host.endsWith('.youtube.com')) && parsed.pathname.startsWith('/embed/')) ||
+        ((host === 'openstreetmap.org' || host.endsWith('.openstreetmap.org')) && parsed.pathname.includes('/export/embed.html'))
       ) {
         res.json({ direct: true });
         return;
@@ -980,7 +964,7 @@ async function startServer() {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
       try {
-        let response = await fetch(parsed.href, {
+        let response = await safeFetch(parsed.href, {
           method: 'HEAD',
           redirect: 'follow',
           signal: controller.signal,
@@ -993,7 +977,7 @@ async function startServer() {
           response.status === 429 ||
           response.status === 501
         ) {
-          response = await fetch(parsed.href, {
+          response = await safeFetch(parsed.href, {
             method: 'GET',
             redirect: 'follow',
             signal: controller.signal,
@@ -1027,7 +1011,7 @@ async function startServer() {
 
   app.get('/api/proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const cellId = typeof req.query.cellId === 'string' ? req.query.cellId : 'cell-1';
+    const cellId = typeof req.query.cellId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(req.query.cellId) ? req.query.cellId : 'cell-1';
 
     if (!rawUrl) {
       res.status(400).type('text/html').send(
@@ -1086,8 +1070,7 @@ async function startServer() {
 
         html = html
           .replace(/<meta[^>]+http-equiv=["']?(Content-Security-Policy|X-Frame-Options|Refresh)["']?[^>]*>/gi, '')
-          .replace(/<base[^>]*>/gi, '')
-          .replace(/\sintegrity=["'][^"']*["']/gi, '');
+          .replace(/<base[^>]*>/gi, '');
 
         const headInject = `<base href="${escapeHtml(finalUrl)}" target="_self">\n${buildHeadShimScript(cellId)}`;
         const bridge = buildBridgeScript(cellId, finalUrl);
@@ -1161,8 +1144,9 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PaneGrid server running on http://0.0.0.0:${PORT}`);
+  const host = process.env.HOST || '0.0.0.0';
+  app.listen(PORT, host, () => {
+    console.log(`PaneGrid server running on http://${host}:${PORT}`);
   });
 }
 

@@ -514,11 +514,11 @@ export function BrowserCell({
               src={iframeSrc}
               sandbox={
                 cell.mode === 'proxy'
-                  ? 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-presentation'
+                  ? 'allow-scripts allow-forms allow-popups'
                   : undefined
               }
               referrerPolicy={cell.mode === 'proxy' ? 'no-referrer' : undefined}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; geolocation"
+              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
               onLoad={handleIframeLoad}
               style={{
                 width: `${100 / cell.zoom}%`,
