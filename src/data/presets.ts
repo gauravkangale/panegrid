@@ -84,23 +84,57 @@ export const ZOOM_OPTIONS = [0.65, 0.75, 0.9, 1, 1.15];
 export function unwrapRedirectUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
-    if (parsed.hostname.includes('duckduckgo.com') && parsed.pathname.startsWith('/l/')) {
-      const uddg = parsed.searchParams.get('uddg');
-      if (uddg) return uddg;
+    const host = parsed.hostname.toLowerCase();
+    let target: string | null = null;
+
+    if (hostMatches(host, 'duckduckgo.com') && parsed.pathname.startsWith('/l/')) {
+      target = parsed.searchParams.get('uddg');
+    } else if ((host === 'google.com' || host === 'www.google.com') && parsed.pathname === '/url') {
+      target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+    } else if (hostMatches(host, 'bing.com') && parsed.pathname.startsWith('/ck/')) {
+      const encoded = parsed.searchParams.get('u');
+      if (encoded?.startsWith('a1')) {
+        const base64 = encoded.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+        const bytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+        target = new TextDecoder().decode(bytes);
+      }
     }
-    if (parsed.hostname.includes('google.') && parsed.pathname === '/url') {
-      const target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
-      if (target) return target;
+    if (target && /^https?:\/\//i.test(target)) {
+      const url = new URL(target);
+      if (!url.username && !url.password) return url.href;
     }
   } catch {
-    // ignore
+    // An invalid redirect remains an ordinary URL; do not follow its payload.
   }
   return raw;
+}
+
+// Google's native iframe cannot expose cross-origin result clicks to PaneGrid.
+// Use an explicit alternate provider instead of silently changing the user's choice.
+export function inPaneResultsUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if ((u.hostname === 'google.com' || u.hostname === 'www.google.com') && u.pathname === '/search') {
+      const query = u.searchParams.get('q');
+      if (query?.trim()) return `https://www.bing.com/search?${new URLSearchParams({ q: query })}`;
+    }
+  } catch {
+    // The alternate route is meaningful only for a valid search URL.
+  }
+  return '';
 }
 
 export function normalizeUrlInput(raw: string, searchEngine: SearchEngine = 'google'): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
+
+  // Navigational shortcuts avoid sending explicit YouTube intent through an
+  // embedded Google result that cannot navigate to YouTube's full website.
+  const youtubeIntent = /^(?:youtube|yt)(?:\s*:\s*|\s+)(.+)$/i.exec(trimmed);
+  if (/^(?:youtube|youtub|yt)$/i.test(trimmed)) return 'https://www.youtube.com/';
+  if (youtubeIntent?.[1]?.trim()) {
+    return `https://www.youtube.com/results?${new URLSearchParams({ search_query: youtubeIntent[1].trim() })}`;
+  }
 
   const unwrapped = unwrapRedirectUrl(trimmed);
 
@@ -109,40 +143,59 @@ export function normalizeUrlInput(raw: string, searchEngine: SearchEngine = 'goo
       const u = new URL(unwrapped);
       const host = u.hostname.toLowerCase();
 
-      // Convert YouTube video links to direct embeddable player URLs
-      if (host === 'youtu.be' && u.pathname.length > 1) {
-        const videoId = u.pathname.slice(1).split('/')[0];
-        if (videoId) return `https://www.youtube.com/embed/${videoId}`;
+      // Use the official player only for a valid public YouTube video ID.
+      let videoId: string | null | undefined;
+      if (host === 'youtu.be') videoId = u.pathname.split('/')[1];
+      if (hostMatches(host, 'youtube.com')) {
+        if (u.pathname === '/watch') videoId = u.searchParams.get('v');
+        if (/^\/(shorts|live)\//.test(u.pathname)) videoId = u.pathname.split('/')[2];
       }
-      if (host.includes('youtube.com')) {
-        if (u.pathname === '/watch') {
-          const videoId = u.searchParams.get('v');
-          if (videoId) return `https://www.youtube.com/embed/${videoId}`;
+      if (videoId && /^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+        const player = new URL(`https://www.youtube.com/embed/${videoId}`);
+        const time = u.searchParams.get('start') || u.searchParams.get('t');
+        if (time && /^\d+s?$/.test(time)) player.searchParams.set('start', String(Number.parseInt(time,10)));
+        else if (time && /^(?:\d+h)?(?:\d+m)?(?:\d+s)?$/.test(time)) {
+          const seconds = [...time.matchAll(/(\d+)([hms])/g)].reduce((sum, match) =>
+            sum + Number(match[1]) * (match[2] === 'h' ? 3600 : match[2] === 'm' ? 60 : 1), 0);
+          if (Number.isSafeInteger(seconds) && seconds > 0) player.searchParams.set('start', String(seconds));
         }
-        if (u.pathname.startsWith('/shorts/')) {
-          const videoId = u.pathname.split('/')[2];
-          if (videoId) return `https://www.youtube.com/embed/${videoId}`;
-        }
+        return player.href;
       }
 
+      if ((host === 'google.com' || host === 'www.google.com') && u.pathname === '/search' && u.searchParams.has('q')) {
+        u.searchParams.set('igu', '1');
+        return u.href;
+      }
       return unwrapped;
     }
   } catch {
     // fall through
   }
 
-  if (!/\s/.test(unwrapped) && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/.*)?$/.test(unwrapped)) {
-    return normalizeUrlInput(`https://${unwrapped}`, searchEngine);
+  // A bare public hostname may include a port, a query string, or a fragment.
+  if (!/\s/.test(unwrapped) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(unwrapped)) {
+    try {
+      const candidate = new URL(`https://${unwrapped}`);
+      if (!candidate.username && !candidate.password &&
+          /(?:\.[a-z]{2,}|\.xn--[a-z0-9-]+)$/i.test(candidate.hostname)) {
+        return normalizeUrlInput(candidate.href, searchEngine);
+      }
+    } catch {
+      // Treat anything other than a valid hostname as search text.
+    }
   }
 
-  const encoded = encodeURIComponent(unwrapped);
+  const params = new URLSearchParams({ q: unwrapped });
   if (searchEngine === 'duckduckgo') {
-    return `https://duckduckgo.com/?q=${encoded}`;
+    // The HTML search interface renders results without provider-side JavaScript.
+    return `https://html.duckduckgo.com/html/?${params}`;
   }
   if (searchEngine === 'bing') {
-    return `https://www.bing.com/search?q=${encoded}`;
+    return `https://www.bing.com/search?${params}`;
   }
-  return `https://www.google.com/search?q=${encoded}`;
+  params.set('igu', '1');
+  return `https://www.google.com/search?${params}`;
+
 }
 
 const KNOWN_PROXY_HOSTS = [

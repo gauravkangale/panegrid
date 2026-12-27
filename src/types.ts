@@ -41,9 +41,23 @@ export interface BookmarkItem {
   preferredMode: BrowseMode;
 }
 
+export type LayoutGeometry = Pick<GridLayoutConfig, 'rows' | 'cols' | 'colWeights' | 'rowWeights' | 'fitViewport'>;
+
+export interface SavedWorkspace {
+  id: string;
+  name: string;
+  savedAt: number;
+  geometry: LayoutGeometry;
+  cells: CellItem[];
+  archivedCells?: CellItem[];
+}
+
 export interface WorkspaceState {
   layout: GridLayoutConfig;
   cells: CellItem[];
   archivedCells?: CellItem[];
   bookmarks: BookmarkItem[];
+  savedWorkspaces?: SavedWorkspace[];
+  previousWorkspace?: SavedWorkspace;
+  recentlyClosed?: CellItem[];
 }

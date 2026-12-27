@@ -3,6 +3,11 @@ import {
   Bookmark,
   Check,
   Compass,
+  CopyPlus,
+  FolderOpen,
+  History,
+  Layers,
+  Save,
   ExternalLink,
   Grid2x2,
   Lock,
@@ -23,13 +28,15 @@ import type {
   CellItem,
   GridLayoutConfig,
   SearchEngine,
+  SavedWorkspace,
   ThemePreference,
   WorkspaceState,
 } from '../types';
 import type { GridPresetItem } from '../data/presets';
 import { GRID_PRESETS } from '../data/presets';
+import { MAX_PANES, MAX_SAVED_WORKSPACES } from '../data/workspaceActions';
 
-export type SidebarSectionKey = 'layout' | 'cell' | 'bookmarks' | 'appearance' | 'browser';
+export type SidebarSectionKey = 'layout' | 'cell' | 'bookmarks' | 'appearance' | 'browser' | 'workspaces';
 
 interface ControlSidebarProps {
   workspace: WorkspaceState;
@@ -64,6 +71,12 @@ interface ControlSidebarProps {
   onToggleExpandCell: (cellId: string) => void;
   onReloadCell: (cellId: string) => void;
   onRemoveCell: (cellId: string) => void;
+  onDuplicatePane: (cellId: string) => void;
+  onReopenPane: () => void;
+  onSaveWorkspace: (name: string) => void;
+  onLoadWorkspace: (snapshot: SavedWorkspace) => void;
+  onDeleteWorkspace: (snapshot: SavedWorkspace) => void;
+  storageFailed: boolean;
   // Saved Bookmarks
   onSaveCellBookmark: (cell: CellItem) => void;
   onAddCustomBookmark: (title: string, url: string) => void;
@@ -99,6 +112,13 @@ const NAV_ITEMS: Array<{
     title: 'SAVED',
     subtitle: 'Organize saved bookmarks and quick-launch links.',
     icon: Bookmark,
+  },
+  {
+    key: 'workspaces',
+    label: 'Workspaces',
+    title: 'WORKSPACES',
+    subtitle: 'Save a grid of pages and return to it anytime.',
+    icon: Layers,
   },
   {
     key: 'appearance',
@@ -156,17 +176,17 @@ function EditorialSwitch({
       aria-checked={checked}
       aria-label={label}
       onClick={onChange}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-[1.5px] border-[#2A231E] dark:border-[#D6CDC2] transition-colors duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-95 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2A231E] dark:focus-visible:ring-[#F4F0EB] ${
+      className={`pg-draft-switch relative inline-flex h-6 w-11 shrink-0 items-center rounded-none border-[1.5px] border-[#282828] dark:border-[#BFBEB6] transition-colors duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-95 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#282828] dark:focus-visible:ring-[#F3F2EB] ${
         checked
-          ? 'bg-[#2A231E] dark:bg-[#F4F0EB] pg-hatch'
-          : 'bg-[#FAF8F5] dark:bg-[#26221E]'
+          ? 'bg-[#282828] dark:bg-[#F3F2EB] pg-hatch'
+          : 'bg-[#F7F6F0] dark:bg-[#23241F]'
       }`}
     >
       <span
-        className={`inline-flex items-center justify-center h-4 w-4 rounded-full border-[1.5px] border-[#2A231E] dark:border-[#1C1917] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`inline-flex items-center justify-center h-4 w-4 rounded-none border-[1.5px] border-[#282828] dark:border-[#1A1B17] transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           checked
-            ? 'translate-x-[22px] bg-[#FAF8F5] dark:bg-[#1C1917] text-[#2A231E] dark:text-[#F4F0EB]'
-            : 'translate-x-[3px] bg-[#FAF8F5] dark:bg-[#3A332D] border-[#2A231E] dark:border-[#D6CDC2]'
+            ? 'translate-x-[22px] bg-[#F7F6F0] dark:bg-[#1A1B17] text-[#282828] dark:text-[#F3F2EB]'
+            : 'translate-x-[3px] bg-[#F7F6F0] dark:bg-[#35362F] border-[#282828] dark:border-[#BFBEB6]'
         }`}
       >
         {checked && <Check className="w-2.5 h-2.5 stroke-[2.75]" />}
@@ -179,6 +199,11 @@ export function ControlSidebar(props: ControlSidebarProps) {
   const { workspace, selectedCellId, activeSection, onSelectSection, onSelectCell } = props;
 
   const [showAddBookmark, setShowAddBookmark] = useState(false);
+  const [workspaceName, setWorkspaceName] = useState('');
+  const savedWorkspaces = workspace.savedWorkspaces || [];
+  const lastClosed = workspace.recentlyClosed?.[0];
+  const nameExists = savedWorkspaces.some(item => item.name.toLowerCase() === workspaceName.trim().toLowerCase());
+  const canSaveWorkspace = !!workspaceName.trim() && !nameExists && savedWorkspaces.length < MAX_SAVED_WORKSPACES;
   const [newBmTitle, setNewBmTitle] = useState('');
   const [newBmUrl, setNewBmUrl] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
@@ -235,29 +260,29 @@ export function ControlSidebar(props: ControlSidebarProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
-      className="w-[780px] max-w-[95vw] h-[min(568px,88vh)] rounded-2xl border-[1.5px] border-[#2A231E] dark:border-[#6E6054] bg-[#FAF8F5] dark:bg-[#1E1A17] text-[#2A231E] dark:text-[#F4F0EB] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
+      className="pg-draft-settings w-[780px] max-w-[95vw] h-[min(568px,88vh)] rounded-none border-[1.5px] border-[#282828] dark:border-[#575952] bg-[#F7F6F0] dark:bg-[#1E1F1A] text-[#282828] dark:text-[#F3F2EB] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
     >
       {/* Left Navigation Sidebar */}
       <nav
         aria-label="Settings sections"
-        className="w-full sm:w-[196px] shrink-0 border-b-[1.5px] sm:border-b-0 sm:border-r-[1.5px] border-[#2A231E]/80 dark:border-[#3D352E] bg-[#F4F0EB] dark:bg-[#181512] flex flex-col"
+        className="w-full sm:w-[196px] shrink-0 border-b-[1.5px] sm:border-b-0 sm:border-r-[1.5px] border-[#282828]/80 dark:border-[#3C3D35] bg-[#F3F2EB] dark:bg-[#171814] flex flex-col"
       >
         <div className="px-4 pt-4 pb-2 sm:pt-5 sm:pb-3 flex items-center justify-between">
-          <span className="font-display text-base font-semibold tracking-wider text-[#2A231E] dark:text-[#F4F0EB]">
+          <span className="font-display text-base font-semibold tracking-wider text-[#282828] dark:text-[#F3F2EB]">
             SETTINGS
           </span>
           <button
             type="button"
             onClick={props.onClose}
-            className="sm:hidden h-7 w-7 inline-flex items-center justify-center rounded-lg border border-[#2A231E]/30 dark:border-[#4A4037] text-[#2A231E] dark:text-[#F4F0EB] hover:bg-[#EAE3DA] dark:hover:bg-[#2B2622] cursor-pointer"
+            className="sm:hidden h-7 w-7 inline-flex items-center justify-center rounded-none border border-[#282828]/30 dark:border-[#44453D] text-[#282828] dark:text-[#F3F2EB] hover:bg-[#E6E5DD] dark:hover:bg-[#282922] cursor-pointer"
             aria-label="Close settings"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-2.5 pb-3 sm:pb-4 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-x-visible">
-          {NAV_ITEMS.map((item) => {
+        <div className="pg-draft-settings-nav px-2.5 pb-3 sm:pb-4 flex sm:flex-col gap-0 overflow-x-auto sm:overflow-x-visible">
+          {NAV_ITEMS.map((item, index) => {
             const Icon = item.icon;
             const active = activeSection === item.key;
             return (
@@ -265,12 +290,14 @@ export function ControlSidebar(props: ControlSidebarProps) {
                 key={item.key}
                 type="button"
                 onClick={() => onSelectSection(item.key)}
-                className={`relative h-9 px-3 rounded-lg inline-flex items-center gap-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer ${
+                aria-pressed={active}
+                className={`relative h-9 px-3 rounded-none inline-flex items-center gap-2.5 text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] cursor-pointer ${
                   active
-                    ? 'bg-[#FAF8F5] dark:bg-[#26221E] text-[#2A231E] dark:text-[#F4F0EB] border-[1.5px] border-[#2A231E] dark:border-[#D6CDC2] shadow-2xs'
-                    : 'border-[1.5px] border-transparent text-[#6E6054] dark:text-[#B5AAA0] hover:text-[#2A231E] dark:hover:text-[#F4F0EB] hover:bg-[#EAE3DA]/60 dark:hover:bg-[#24201C]'
+                    ? 'bg-[#F7F6F0] dark:bg-[#23241F] text-[#282828] dark:text-[#F3F2EB] border-[1.5px] border-[#282828] dark:border-[#BFBEB6] shadow-2xs'
+                    : 'border-[1.5px] border-transparent text-[#575952] dark:text-[#A8A89F] hover:text-[#282828] dark:hover:text-[#F3F2EB] hover:bg-[#E6E5DD]/60 dark:hover:bg-[#24251F]'
                 }`}
               >
+                <span className="pg-settings-nav-index" aria-hidden="true">{String(index+1).padStart(2,'0')}</span>
                 <Icon className="w-4 h-4 shrink-0 stroke-[1.75]" />
                 <span>{item.label}</span>
               </button>
@@ -282,19 +309,19 @@ export function ControlSidebar(props: ControlSidebarProps) {
       {/* Right Main Area */}
       <div className="flex-1 min-w-0 flex flex-col min-h-0">
         {/* Section Title Header */}
-        <header className="shrink-0 px-5 sm:px-6 pt-4 pb-3 border-b border-[#E2DBD1] dark:border-[#332D28] flex items-start justify-between gap-4">
+        <header className="shrink-0 px-5 sm:px-6 pt-4 pb-3 border-b border-[#CFCEC5] dark:border-[#2D2E29] flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="font-display text-lg font-semibold tracking-wide text-[#2A231E] dark:text-[#F4F0EB]">
+            <h2 className="font-display text-lg font-semibold tracking-wide text-[#282828] dark:text-[#F3F2EB]">
               {activeNav.title}
             </h2>
-            <p className="text-xs text-[#7A6C60] dark:text-[#A89D92] mt-0.5 truncate">
+            <p className="text-xs text-[#686962] dark:text-[#A1A098] mt-0.5 truncate">
               {activeNav.subtitle}
             </p>
           </div>
           <button
             type="button"
             onClick={props.onClose}
-            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#D6CDC2] dark:border-[#3D352E] text-[#5C4F44] dark:text-[#C5BBB0] hover:border-[#2A231E] hover:text-[#2A231E] dark:hover:border-[#F4F0EB] dark:hover:text-[#F4F0EB] active:scale-95 transition-all duration-150 cursor-pointer"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-none border border-[#BFBEB6] dark:border-[#3C3D35] text-[#4B4C46] dark:text-[#C5C4BB] hover:border-[#282828] hover:text-[#282828] dark:hover:border-[#F3F2EB] dark:hover:text-[#F3F2EB] active:scale-95 transition-all duration-150 cursor-pointer"
             title="Close settings"
             aria-label="Close settings"
           >
@@ -310,7 +337,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
             {activeSection === 'layout' && (
               <div key="sec-layout" className="space-y-5 animate-pg-panel">
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Grid Presets
                   </div>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -324,10 +351,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           key={preset.id}
                           type="button"
                           onClick={() => props.onSelectGridPreset(preset)}
-                          className={`h-9 text-xs font-mono font-medium rounded-lg border-[1.5px] transition-all duration-150 active:scale-95 cursor-pointer ${
+                          className={`h-9 text-xs font-mono font-medium rounded-none border-[1.5px] transition-all duration-150 active:scale-95 cursor-pointer ${
                             active
-                              ? 'bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                              : 'bg-[#F4F0EB] dark:bg-[#26221E] border-[#DDD5CB] dark:border-[#3A332D] text-[#4A3F36] dark:text-[#E2DBD1] hover:border-[#2A231E]/60 dark:hover:border-[#8C7D70]'
+                              ? 'bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                              : 'bg-[#F3F2EB] dark:bg-[#23241F] border-[#BDBCB4] dark:border-[#35362F] text-[#41423D] dark:text-[#CFCEC5] hover:border-[#282828]/60 dark:hover:border-[#777870]'
                           }`}
                         >
                           {preset.label}
@@ -337,8 +364,8 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-[#E2DBD1] dark:border-[#332D28] space-y-2.5">
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB]">
+                <div className="pt-4 border-t border-[#CFCEC5] dark:border-[#2D2E29] space-y-2.5">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB]">
                     Custom Dimensions
                   </div>
                   {[
@@ -372,13 +399,13 @@ export function ControlSidebar(props: ControlSidebarProps) {
                     },
                   ].map((row) => (
                     <div key={row.label} className="flex items-center justify-between py-0.5">
-                      <span className="text-xs text-[#4A3F36] dark:text-[#D6CDC2]">{row.label}</span>
+                      <span className="text-xs text-[#41423D] dark:text-[#BFBEB6]">{row.label}</span>
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
                           disabled={row.value <= row.min}
                           onClick={row.onDec}
-                          className="w-7 h-7 rounded-md border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] text-xs hover:border-[#2A231E] active:scale-90 disabled:opacity-35 transition-all cursor-pointer"
+                          className="w-7 h-7 rounded-none border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] text-xs hover:border-[#282828] active:scale-90 disabled:opacity-35 transition-all cursor-pointer"
                         >
                           -
                         </button>
@@ -389,7 +416,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           type="button"
                           disabled={row.value >= row.max}
                           onClick={row.onInc}
-                          className="w-7 h-7 rounded-md border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] text-xs hover:border-[#2A231E] active:scale-90 disabled:opacity-35 transition-all cursor-pointer"
+                          className="w-7 h-7 rounded-none border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] text-xs hover:border-[#282828] active:scale-90 disabled:opacity-35 transition-all cursor-pointer"
                         >
                           +
                         </button>
@@ -398,13 +425,13 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   ))}
                 </div>
 
-                <div className="pt-4 border-t border-[#E2DBD1] dark:border-[#332D28] divide-y divide-[#E2DBD1] dark:divide-[#332D28]">
+                <div className="pt-4 border-t border-[#CFCEC5] dark:border-[#2D2E29] divide-y divide-[#CFCEC5] dark:divide-[#2D2E29]">
                   <div className="pb-3 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB]">
+                      <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB]">
                         Fit grid to screen
                       </div>
-                      <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92]">
+                      <div className="text-[11px] text-[#686962] dark:text-[#A1A098]">
                         Keep all rows fitted inside the viewport height.
                       </div>
                     </div>
@@ -419,10 +446,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
 
                   <div className="pt-3 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB]">
+                      <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB]">
                         Swap &amp; arrange cells
                       </div>
-                      <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92]">
+                      <div className="text-[11px] text-[#686962] dark:text-[#A1A098]">
                         Show swap overlay on cells to drag or tap-swap positions.
                       </div>
                     </div>
@@ -434,11 +461,11 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-[#E2DBD1] dark:border-[#332D28] grid grid-cols-2 gap-2">
+                <div className="pt-4 border-t border-[#CFCEC5] dark:border-[#2D2E29] grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={props.onResetSizes}
-                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] text-xs font-medium hover:border-[#2A231E] active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-none border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] text-xs font-medium hover:border-[#282828] active:scale-95 transition-all cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Equalize</span>
@@ -447,7 +474,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                     type="button"
                     disabled={workspace.cells.length >= 16}
                     onClick={props.onAddCell}
-                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] text-xs font-medium hover:border-[#2A231E] active:scale-95 disabled:opacity-35 transition-all cursor-pointer"
+                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-none border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] text-xs font-medium hover:border-[#282828] active:scale-95 disabled:opacity-35 transition-all cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Cell</span>
@@ -460,7 +487,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
             {activeSection === 'cell' && selectedCell && (
               <div key="sec-cell" className="space-y-4 animate-pg-panel">
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Select Cell
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -469,10 +496,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                         key={c.id}
                         type="button"
                         onClick={() => onSelectCell(c.id)}
-                        className={`h-8 min-w-[32px] px-2.5 inline-flex items-center justify-center gap-1 text-xs font-display font-semibold tabular-nums rounded-lg border-[1.5px] transition-all duration-150 active:scale-95 cursor-pointer ${
+                        className={`h-8 min-w-[32px] px-2.5 inline-flex items-center justify-center gap-1 text-xs font-display font-semibold tabular-nums rounded-none border-[1.5px] transition-all duration-150 active:scale-95 cursor-pointer ${
                           c.id === selectedCell.id
-                            ? 'bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                            : 'bg-[#F4F0EB] dark:bg-[#26221E] border-[#DDD5CB] dark:border-[#3A332D] text-[#6E6054] dark:text-[#B5AAA0] hover:border-[#2A231E]/60'
+                            ? 'bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                            : 'bg-[#F3F2EB] dark:bg-[#23241F] border-[#BDBCB4] dark:border-[#35362F] text-[#575952] dark:text-[#A8A89F] hover:border-[#282828]/60'
                         }`}
                       >
                         <span>{idx + 1}</span>
@@ -498,12 +525,12 @@ export function ControlSidebar(props: ControlSidebarProps) {
                       readOnly={selectedCell.locked}
                       onChange={(e) => setCellUrlDraft(e.target.value)}
                       placeholder="Enter website URL or search..."
-                      className="flex-1 min-w-0 h-9 px-3 text-xs font-mono bg-[#F4F0EB] dark:bg-[#26221E] border border-[#2A231E]/35 dark:border-[#4A4037] text-[#2A231E] dark:text-[#F4F0EB] placeholder:text-[#96877B] rounded-lg focus:outline-none focus:border-[#2A231E] dark:focus:border-[#D6CDC2]"
+                      className="flex-1 min-w-0 h-9 px-3 text-xs font-mono bg-[#F3F2EB] dark:bg-[#23241F] border border-[#282828]/35 dark:border-[#44453D] text-[#282828] dark:text-[#F3F2EB] placeholder:text-[#686962] rounded-none focus:outline-none focus:border-[#282828] dark:focus:border-[#BFBEB6]"
                     />
                     <button
                       type="submit"
                       disabled={selectedCell.locked}
-                      className="h-9 px-4 bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-xs font-medium rounded-lg hover:opacity-90 active:scale-95 disabled:opacity-35 transition-all cursor-pointer"
+                      className="h-9 px-4 bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-xs font-medium rounded-none hover:opacity-90 active:scale-95 disabled:opacity-35 transition-all cursor-pointer"
                     >
                       Go
                     </button>
@@ -512,17 +539,17 @@ export function ControlSidebar(props: ControlSidebarProps) {
                     type="button"
                     disabled={!cellUrlDraft.trim()}
                     onClick={() => cellUrlDraft.trim() && props.onBroadcastUrl(cellUrlDraft.trim())}
-                    className="w-full h-8 text-xs font-medium text-[#4A3F36] dark:text-[#D6CDC2] border border-[#DDD5CB] dark:border-[#3A332D] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg hover:border-[#2A231E]/60 active:scale-[0.99] disabled:opacity-35 transition-all cursor-pointer"
+                    className="w-full h-8 text-xs font-medium text-[#41423D] dark:text-[#BFBEB6] border border-[#BDBCB4] dark:border-[#35362F] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none hover:border-[#282828]/60 active:scale-[0.99] disabled:opacity-35 transition-all cursor-pointer"
                   >
                     Open URL in All Unlocked Cells
                   </button>
                 </form>
 
-                <div className="pt-3 border-t border-[#E2DBD1] dark:border-[#332D28]">
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                <div className="pt-3 border-t border-[#CFCEC5] dark:border-[#2D2E29]">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Cell Zoom
                   </div>
-                  <div className="inline-flex w-full p-1 rounded-full border border-[#2A231E]/60 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E]">
+                  <div className="inline-flex w-full p-1 rounded-none border border-[#282828]/60 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F]">
                     {CELL_ZOOM_OPTIONS.map((z) => {
                       const active = Math.abs(selectedCell.zoom - z) < 0.01;
                       return (
@@ -530,10 +557,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           key={z}
                           type="button"
                           onClick={() => props.onChangeCellZoom(selectedCell.id, z)}
-                          className={`flex-1 h-7 inline-flex items-center justify-center gap-1 text-xs font-mono tabular-nums rounded-full transition-all duration-150 cursor-pointer ${
+                          className={`flex-1 h-7 inline-flex items-center justify-center gap-1 text-xs font-mono tabular-nums rounded-none transition-all duration-150 cursor-pointer ${
                             active
-                              ? 'bg-[#FAF8F5] dark:bg-[#1E1A17] text-[#2A231E] dark:text-[#F4F0EB] border-[1.5px] border-[#2A231E] dark:border-[#F4F0EB] font-semibold'
-                              : 'text-[#6E6054] dark:text-[#B5AAA0] hover:text-[#2A231E] dark:hover:text-[#F4F0EB]'
+                              ? 'bg-[#F7F6F0] dark:bg-[#1E1F1A] text-[#282828] dark:text-[#F3F2EB] border-[1.5px] border-[#282828] dark:border-[#F3F2EB] font-semibold'
+                              : 'text-[#575952] dark:text-[#A8A89F] hover:text-[#282828] dark:hover:text-[#F3F2EB]'
                           }`}
                         >
                           {active && <Check className="w-3 h-3" />}
@@ -544,12 +571,12 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-[#E2DBD1] dark:border-[#332D28] grid grid-cols-3 gap-2">
+                <div className="pt-3 border-t border-[#CFCEC5] dark:border-[#2D2E29] grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => props.onReloadCell(selectedCell.id)}
                     disabled={!selectedCell.url}
-                    className="h-9 px-2 inline-flex items-center justify-center gap-1.5 border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg text-xs font-medium hover:border-[#2A231E] active:scale-95 disabled:opacity-35 transition-all cursor-pointer"
+                    className="h-9 px-2 inline-flex items-center justify-center gap-1.5 border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none text-xs font-medium hover:border-[#282828] active:scale-95 disabled:opacity-35 transition-all cursor-pointer"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                     <span>Reload</span>
@@ -557,7 +584,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   <button
                     type="button"
                     onClick={() => props.onToggleExpandCell(selectedCell.id)}
-                    className="h-9 px-2 inline-flex items-center justify-center gap-1.5 border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg text-xs font-medium hover:border-[#2A231E] active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-2 inline-flex items-center justify-center gap-1.5 border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none text-xs font-medium hover:border-[#282828] active:scale-95 transition-all cursor-pointer"
                   >
                     <Maximize2 className="w-3.5 h-3.5" />
                     <span>Expand</span>
@@ -565,10 +592,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   <button
                     type="button"
                     onClick={() => props.onToggleCellLock(selectedCell.id)}
-                    className={`h-9 px-2 inline-flex items-center justify-center gap-1.5 border rounded-lg text-xs font-medium active:scale-95 transition-all cursor-pointer ${
+                    className={`h-9 px-2 inline-flex items-center justify-center gap-1.5 border rounded-none text-xs font-medium active:scale-95 transition-all cursor-pointer ${
                       selectedCell.locked
-                        ? 'bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] border-[#2A231E] dark:border-[#F4F0EB]'
-                        : 'bg-[#F4F0EB] dark:bg-[#26221E] border-[#2A231E]/35 dark:border-[#4A4037] hover:border-[#2A231E]'
+                        ? 'bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] border-[#282828] dark:border-[#F3F2EB]'
+                        : 'bg-[#F3F2EB] dark:bg-[#23241F] border-[#282828]/35 dark:border-[#44453D] hover:border-[#282828]'
                     }`}
                   >
                     {selectedCell.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
@@ -576,11 +603,24 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   </button>
                 </div>
 
+                <div className="grid grid-cols-2 gap-2 pt-3 border-t border-[#CFCEC5] dark:border-[#2D2E29]">
+                  <button type="button" onClick={() => props.onDuplicatePane(selectedCell.id)}
+                    disabled={workspace.cells.length >= MAX_PANES} className="pg-workspace-button">
+                    <CopyPlus size={14} />Duplicate cell
+                  </button>
+                  <button type="button" onClick={props.onReopenPane}
+                    disabled={!lastClosed || workspace.cells.length >= MAX_PANES} className="pg-workspace-button"
+                    title={lastClosed ? `Reopen ${lastClosed.title || lastClosed.label}` : 'No recently closed cells'}>
+                    <History size={14} />Reopen closed
+                  </button>
+                </div>
+                {lastClosed && <p className="text-[11px] text-[#686962] dark:text-[#A1A098] truncate">Last closed: {lastClosed.title || lastClosed.label} · {workspace.recentlyClosed?.length} recoverable</p>}
+
                 {workspace.cells.length > 1 && (
                   <button
                     type="button"
                     onClick={() => props.onRemoveCell(selectedCell.id)}
-                    className="w-full h-9 text-xs font-medium text-[#4A3F36] dark:text-[#E2DBD1] border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg hover:border-[#2A231E] active:scale-[0.99] transition-all cursor-pointer"
+                    className="w-full h-9 text-xs font-medium text-[#41423D] dark:text-[#CFCEC5] border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none hover:border-[#282828] active:scale-[0.99] transition-all cursor-pointer"
                   >
                     Remove Cell {selectedCellIndex + 1}
                   </button>
@@ -596,7 +636,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                     <button
                       type="button"
                       onClick={() => props.onSaveCellBookmark(selectedCell)}
-                      className="flex-1 h-9 px-3 inline-flex items-center justify-center gap-1.5 bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-xs font-medium rounded-lg hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                      className="flex-1 h-9 px-3 inline-flex items-center justify-center gap-1.5 bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-xs font-medium rounded-none hover:opacity-90 active:scale-95 transition-all cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Save Cell {selectedCellIndex + 1}</span>
@@ -605,7 +645,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   <button
                     type="button"
                     onClick={() => setShowAddBookmark((v) => !v)}
-                    className={`h-9 px-3 inline-flex items-center justify-center gap-1.5 border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] text-xs font-medium rounded-lg hover:border-[#2A231E] active:scale-95 transition-all cursor-pointer ${
+                    className={`h-9 px-3 inline-flex items-center justify-center gap-1.5 border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] text-xs font-medium rounded-none hover:border-[#282828] active:scale-95 transition-all cursor-pointer ${
                       selectedCell?.url && !isSelectedBookmarked ? '' : 'w-full'
                     }`}
                   >
@@ -617,14 +657,14 @@ export function ControlSidebar(props: ControlSidebarProps) {
                 {showAddBookmark && (
                   <form
                     onSubmit={handleSaveNewBookmark}
-                    className="p-3 space-y-2 rounded-lg border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] animate-pg-panel"
+                    className="p-3 space-y-2 rounded-none border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] animate-pg-panel"
                   >
                     <input
                       type="text"
                       value={newBmTitle}
                       onChange={(e) => setNewBmTitle(e.target.value)}
                       placeholder="Label (optional)"
-                      className="w-full h-8 px-2.5 text-xs bg-[#FAF8F5] dark:bg-[#1E1A17] border border-[#DDD5CB] dark:border-[#3A332D] rounded-md focus:outline-none focus:border-[#2A231E]"
+                      className="w-full h-8 px-2.5 text-xs bg-[#F7F6F0] dark:bg-[#1E1F1A] border border-[#BDBCB4] dark:border-[#35362F] rounded-none focus:outline-none focus:border-[#282828]"
                     />
                     <div className="flex gap-1.5">
                       <input
@@ -632,11 +672,11 @@ export function ControlSidebar(props: ControlSidebarProps) {
                         value={newBmUrl}
                         onChange={(e) => setNewBmUrl(e.target.value)}
                         placeholder="https://example.com"
-                        className="flex-1 min-w-0 h-8 px-2.5 text-xs font-mono bg-[#FAF8F5] dark:bg-[#1E1A17] border border-[#DDD5CB] dark:border-[#3A332D] rounded-md focus:outline-none focus:border-[#2A231E]"
+                        className="flex-1 min-w-0 h-8 px-2.5 text-xs font-mono bg-[#F7F6F0] dark:bg-[#1E1F1A] border border-[#BDBCB4] dark:border-[#35362F] rounded-none focus:outline-none focus:border-[#282828]"
                       />
                       <button
                         type="submit"
-                        className="h-8 px-3 bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-xs font-medium rounded-md hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                        className="h-8 px-3 bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-xs font-medium rounded-none hover:opacity-90 active:scale-95 transition-all cursor-pointer"
                       >
                         Save
                       </button>
@@ -648,7 +688,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   {workspace.bookmarks.map((bm) => (
                     <div
                       key={bm.id}
-                      className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-lg border border-[#E2DBD1] dark:border-[#3A332D] bg-[#F4F0EB] dark:bg-[#26221E] hover:border-[#2A231E]/60 transition-all duration-150"
+                      className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-none border border-[#CFCEC5] dark:border-[#35362F] bg-[#F3F2EB] dark:bg-[#23241F] hover:border-[#282828]/60 transition-all duration-150"
                     >
                       <button
                         type="button"
@@ -656,14 +696,14 @@ export function ControlSidebar(props: ControlSidebarProps) {
                         className="flex-1 min-w-0 text-left cursor-pointer"
                         title={bm.url}
                       >
-                        <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB] truncate">
+                        <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB] truncate">
                           {bm.title}
                         </div>
                       </button>
                       <button
                         type="button"
                         onClick={() => props.onOpenBookmarkInNewCell(bm)}
-                        className="p-1.5 text-[#7A6C60] hover:text-[#2A231E] dark:hover:text-[#F4F0EB] rounded-md hover:bg-[#E4DDD4] dark:hover:bg-[#332D28] active:scale-90 transition-all cursor-pointer"
+                        className="p-1.5 text-[#686962] hover:text-[#282828] dark:hover:text-[#F3F2EB] rounded-none hover:bg-[#E0DFD7] dark:hover:bg-[#2D2E29] active:scale-90 transition-all cursor-pointer"
                         title="Open in new cell"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
@@ -671,7 +711,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                       <button
                         type="button"
                         onClick={() => props.onRemoveBookmark(bm.id)}
-                        className="p-1.5 text-[#8A7C70] hover:text-[#2A231E] dark:hover:text-[#F4F0EB] rounded-md hover:bg-[#E4DDD4] dark:hover:bg-[#332D28] active:scale-90 transition-all cursor-pointer"
+                        className="p-1.5 text-[#62635D] hover:text-[#282828] dark:hover:text-[#F3F2EB] rounded-none hover:bg-[#E0DFD7] dark:hover:bg-[#2D2E29] active:scale-90 transition-all cursor-pointer"
                         title="Remove bookmark"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -682,15 +722,59 @@ export function ControlSidebar(props: ControlSidebarProps) {
               </div>
             )}
 
+            {activeSection === 'workspaces' && (
+              <div key="sec-workspaces" className="space-y-4 animate-pg-panel">
+                <section>
+                  <div className="pg-workspace-heading"><span>01 / SAVE CURRENT GRID</span><span>[{String(workspace.cells.length).padStart(2, '0')}]</span></div>
+                  <p className="text-[11px] leading-relaxed text-[#686962] dark:text-[#A1A098] mb-2">Save current URLs, pane sizes, zoom and locks on this device. Cookies, login sessions and page contents are not saved.</p>
+                  <form className="flex gap-1.5" onSubmit={e => {
+                    e.preventDefault();
+                    if (!canSaveWorkspace) return;
+                    props.onSaveWorkspace(workspaceName);
+                    setWorkspaceName('');
+                  }}>
+                    <input aria-label="Workspace name" value={workspaceName} onChange={e => setWorkspaceName(e.target.value)}
+                      maxLength={60} placeholder="e.g. Research, Development" className="pg-workspace-input" />
+                    <button type="submit" disabled={!canSaveWorkspace} className="pg-workspace-button pg-workspace-primary"><Save size={14}/> Save</button>
+                  </form>
+                  {nameExists && <p role="status" className="text-[11px] mt-1 text-[#B33933]">A workspace with that name already exists.</p>}
+                  {savedWorkspaces.length >= MAX_SAVED_WORKSPACES && <p className="text-[11px] mt-1">20 saved workspaces maximum. Delete one to save another.</p>}
+                  {props.storageFailed && <p role="alert" className="text-[11px] mt-1 text-[#B33933]">Local storage is full or unavailable; changes may not survive reload.</p>}
+                </section>
+                {workspace.previousWorkspace && (
+                  <button type="button" onClick={() => props.onLoadWorkspace(workspace.previousWorkspace!)}
+                    className="pg-workspace-button w-full"><History size={14}/> Undo last workspace switch</button>
+                )}
+                <section>
+                  <div className="pg-workspace-heading"><span>02 / SAVED WORKSPACES</span><span>[{String(savedWorkspaces.length).padStart(2, '0')}]</span></div>
+                  {!savedWorkspaces.length && <div className="pg-workspace-empty">No saved workspaces yet.</div>}
+                  <div className="space-y-2">
+                    {savedWorkspaces.map(item => (
+                      <div className="pg-workspace-row" key={item.id}>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-semibold truncate" title={item.name}>{item.name}</div>
+                          <div className="text-[10px] font-mono text-[#686962] dark:text-[#A1A098]">[{item.geometry.rows} × {item.geometry.cols}] · {item.cells.length} PANE{item.cells.length !== 1 ? 'S' : ''}</div>
+                        </div>
+                        <button type="button" className="pg-workspace-button" onClick={() => props.onLoadWorkspace(item)}
+                          aria-label={`Open workspace ${item.name}`}><FolderOpen size={14}/> Open</button>
+                        <button type="button" className="pg-workspace-button" onClick={() => props.onDeleteWorkspace(item)}
+                          aria-label={`Delete workspace ${item.name}`}><Trash2 size={14}/></button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
+
             {/* 4. APPEARANCE */}
             {activeSection === 'appearance' && (
               <div key="sec-appearance" className="space-y-5 animate-pg-panel">
                 {/* Theme Segmented Pill */}
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Theme
                   </div>
-                  <div className="inline-flex p-1 rounded-full border-[1.5px] border-[#2A231E]/75 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E]">
+                  <div className="inline-flex p-1 rounded-none border-[1.5px] border-[#282828]/75 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F]">
                     {THEME_OPTIONS.map((opt) => {
                       const active = props.themePreference === opt.key;
                       return (
@@ -698,10 +782,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           key={opt.key}
                           type="button"
                           onClick={() => props.onChangeThemePreference(opt.key)}
-                          className={`h-7 px-3.5 inline-flex items-center gap-1.5 text-xs rounded-full transition-all duration-150 cursor-pointer ${
+                          className={`h-7 px-3.5 inline-flex items-center gap-1.5 text-xs rounded-none transition-all duration-150 cursor-pointer ${
                             active
-                              ? 'bg-[#FAF8F5] dark:bg-[#1E1A17] text-[#2A231E] dark:text-[#F4F0EB] border-[1.5px] border-[#2A231E] dark:border-[#F4F0EB] font-semibold shadow-2xs'
-                              : 'border-[1.5px] border-transparent text-[#6E6054] dark:text-[#B5AAA0] hover:text-[#2A231E] dark:hover:text-[#F4F0EB]'
+                              ? 'bg-[#F7F6F0] dark:bg-[#1E1F1A] text-[#282828] dark:text-[#F3F2EB] border-[1.5px] border-[#282828] dark:border-[#F3F2EB] font-semibold shadow-2xs'
+                              : 'border-[1.5px] border-transparent text-[#575952] dark:text-[#A8A89F] hover:text-[#282828] dark:hover:text-[#F3F2EB]'
                           }`}
                         >
                           {active && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -714,7 +798,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
 
                 {/* Grid Density / Gap Slider */}
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Grid Spacing
                   </div>
                   <div className="px-1">
@@ -729,7 +813,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                         const stop = GAP_STOPS[Number(e.target.value)] || GAP_STOPS[0];
                         props.onChangeLayout({ gridGapPx: stop.value });
                       }}
-                      className="w-full accent-[#2A231E] dark:accent-[#F4F0EB] cursor-pointer"
+                      className="w-full accent-[#282828] dark:accent-[#F3F2EB] cursor-pointer"
                     />
                     <div className="flex items-center justify-between mt-1 text-[11px] font-medium">
                       {GAP_STOPS.map((stop, idx) => (
@@ -739,8 +823,8 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           onClick={() => props.onChangeLayout({ gridGapPx: stop.value })}
                           className={`cursor-pointer transition-colors ${
                             idx === currentGapIndex
-                              ? 'text-[#2A231E] dark:text-[#F4F0EB] font-semibold'
-                              : 'text-[#7A6C60] dark:text-[#A89D92]'
+                              ? 'text-[#282828] dark:text-[#F3F2EB] font-semibold'
+                              : 'text-[#686962] dark:text-[#A1A098]'
                           }`}
                         >
                           {stop.label}
@@ -751,13 +835,13 @@ export function ControlSidebar(props: ControlSidebarProps) {
                 </div>
 
                 {/* Editorial Switches */}
-                <div className="pt-3 border-t border-[#E2DBD1] dark:border-[#332D28] divide-y divide-[#E2DBD1] dark:divide-[#332D28]">
+                <div className="pt-3 border-t border-[#CFCEC5] dark:border-[#2D2E29] divide-y divide-[#CFCEC5] dark:divide-[#2D2E29]">
                   <div className="py-2.5 first:pt-0 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB]">
+                      <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB]">
                         Reduce motion
                       </div>
-                      <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92]">
+                      <div className="text-[11px] text-[#686962] dark:text-[#A1A098]">
                         Simpler animations for better performance.
                       </div>
                     </div>
@@ -772,10 +856,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
 
                   <div className="py-2.5 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB]">
+                      <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB]">
                         High contrast dividers
                       </div>
-                      <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92]">
+                      <div className="text-[11px] text-[#686962] dark:text-[#A1A098]">
                         Makes cell borders and edges more distinct.
                       </div>
                     </div>
@@ -792,10 +876,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
 
                   <div className="py-2.5 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB]">
+                      <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB]">
                         Show cell header bars
                       </div>
-                      <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92]">
+                      <div className="text-[11px] text-[#686962] dark:text-[#A1A098]">
                         Display address bar and controls inside each cell.
                       </div>
                     </div>
@@ -810,10 +894,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
 
                   <div className="py-2.5 last:pb-0 flex items-center justify-between gap-3">
                     <div>
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB]">
+                      <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB]">
                         Auto-hide resize orbs
                       </div>
-                      <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92]">
+                      <div className="text-[11px] text-[#686962] dark:text-[#A1A098]">
                         Reveal center and divider handles only on hover.
                       </div>
                     </div>
@@ -833,10 +917,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
             {activeSection === 'browser' && (
               <div key="sec-browser" className="space-y-5 animate-pg-panel">
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Default Search Engine
                   </div>
-                  <div className="inline-flex w-full p-1 rounded-full border-[1.5px] border-[#2A231E]/75 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E]">
+                  <div className="inline-flex w-full p-1 rounded-none border-[1.5px] border-[#282828]/75 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F]">
                     {SEARCH_ENGINES.map((engine) => {
                       const active = currentSearchEngine === engine.key;
                       return (
@@ -844,10 +928,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           key={engine.key}
                           type="button"
                           onClick={() => props.onChangeLayout({ searchEngine: engine.key })}
-                          className={`flex-1 h-7 inline-flex items-center justify-center gap-1 text-xs rounded-full transition-all duration-150 cursor-pointer ${
+                          className={`flex-1 h-7 inline-flex items-center justify-center gap-1 text-xs rounded-none transition-all duration-150 cursor-pointer ${
                             active
-                              ? 'bg-[#FAF8F5] dark:bg-[#1E1A17] text-[#2A231E] dark:text-[#F4F0EB] border-[1.5px] border-[#2A231E] dark:border-[#F4F0EB] font-semibold'
-                              : 'border-[1.5px] border-transparent text-[#6E6054] dark:text-[#B5AAA0] hover:text-[#2A231E] dark:hover:text-[#F4F0EB]'
+                              ? 'bg-[#F7F6F0] dark:bg-[#1E1F1A] text-[#282828] dark:text-[#F3F2EB] border-[1.5px] border-[#282828] dark:border-[#F3F2EB] font-semibold'
+                              : 'border-[1.5px] border-transparent text-[#575952] dark:text-[#A8A89F] hover:text-[#282828] dark:hover:text-[#F3F2EB]'
                           }`}
                         >
                           {active && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -859,7 +943,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                 </div>
 
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-2">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-2">
                     Default New Cell Zoom
                   </div>
                   <div className="px-1">
@@ -874,7 +958,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                         const val = DEFAULT_ZOOM_STOPS[Number(e.target.value)] ?? 0.9;
                         props.onChangeLayout({ defaultZoom: val });
                       }}
-                      className="w-full accent-[#2A231E] dark:accent-[#F4F0EB] cursor-pointer"
+                      className="w-full accent-[#282828] dark:accent-[#F3F2EB] cursor-pointer"
                     />
                     <div className="flex items-center justify-between mt-1 text-[11px] font-mono tabular-nums">
                       {DEFAULT_ZOOM_STOPS.map((z, idx) => (
@@ -884,8 +968,8 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           onClick={() => props.onChangeLayout({ defaultZoom: z })}
                           className={`cursor-pointer transition-colors ${
                             idx === currentDefaultZoomIndex
-                              ? 'text-[#2A231E] dark:text-[#F4F0EB] font-semibold'
-                              : 'text-[#7A6C60] dark:text-[#A89D92]'
+                              ? 'text-[#282828] dark:text-[#F3F2EB] font-semibold'
+                              : 'text-[#686962] dark:text-[#A1A098]'
                           }`}
                         >
                           {Math.round(z * 100)}%
@@ -896,13 +980,13 @@ export function ControlSidebar(props: ControlSidebarProps) {
                 </div>
 
                 <div>
-                  <div className="text-xs font-semibold text-[#2A231E] dark:text-[#F4F0EB] mb-1">
+                  <div className="text-xs font-semibold text-[#282828] dark:text-[#F3F2EB] mb-1">
                     Auto-Refresh Cells
                   </div>
-                  <div className="text-[11px] text-[#7A6C60] dark:text-[#A89D92] mb-2">
+                  <div className="text-[11px] text-[#686962] dark:text-[#A1A098] mb-2">
                     Periodically reload unlocked cells in the background.
                   </div>
-                  <div className="inline-flex w-full p-1 rounded-full border-[1.5px] border-[#2A231E]/75 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E]">
+                  <div className="inline-flex w-full p-1 rounded-none border-[1.5px] border-[#282828]/75 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F]">
                     {AUTO_RELOAD_OPTIONS.map((opt) => {
                       const active = currentAutoReload === opt.seconds;
                       return (
@@ -910,10 +994,10 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           key={opt.seconds}
                           type="button"
                           onClick={() => props.onChangeLayout({ autoReloadSeconds: opt.seconds })}
-                          className={`flex-1 h-7 inline-flex items-center justify-center gap-1 text-xs font-mono tabular-nums rounded-full transition-all duration-150 cursor-pointer ${
+                          className={`flex-1 h-7 inline-flex items-center justify-center gap-1 text-xs font-mono tabular-nums rounded-none transition-all duration-150 cursor-pointer ${
                             active
-                              ? 'bg-[#FAF8F5] dark:bg-[#1E1A17] text-[#2A231E] dark:text-[#F4F0EB] border-[1.5px] border-[#2A231E] dark:border-[#F4F0EB] font-semibold'
-                              : 'border-[1.5px] border-transparent text-[#6E6054] dark:text-[#B5AAA0] hover:text-[#2A231E] dark:hover:text-[#F4F0EB]'
+                              ? 'bg-[#F7F6F0] dark:bg-[#1E1F1A] text-[#282828] dark:text-[#F3F2EB] border-[1.5px] border-[#282828] dark:border-[#F3F2EB] font-semibold'
+                              : 'border-[1.5px] border-transparent text-[#575952] dark:text-[#A8A89F] hover:text-[#282828] dark:hover:text-[#F3F2EB]'
                           }`}
                         >
                           {active && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -924,11 +1008,11 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-[#E2DBD1] dark:border-[#332D28] grid grid-cols-2 gap-2">
+                <div className="pt-3 border-t border-[#CFCEC5] dark:border-[#2D2E29] grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={props.onToggleFullscreen}
-                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg text-xs font-medium hover:border-[#2A231E] active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none text-xs font-medium hover:border-[#282828] active:scale-95 transition-all cursor-pointer"
                   >
                     {props.isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
                     <span>{props.isFullscreen ? 'Exit Full' : 'Full Screen'}</span>
@@ -936,7 +1020,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                   <button
                     type="button"
                     onClick={props.onReloadAll}
-                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg text-xs font-medium hover:border-[#2A231E] active:scale-95 transition-all cursor-pointer"
+                    className="h-9 px-3 inline-flex items-center justify-center gap-1.5 border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none text-xs font-medium hover:border-[#282828] active:scale-95 transition-all cursor-pointer"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                     <span>Reload All</span>
@@ -948,7 +1032,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                     <button
                       type="button"
                       onClick={() => setConfirmReset(true)}
-                      className="w-full h-9 text-xs font-medium text-[#5C4F44] dark:text-[#D6CDC2] border border-[#2A231E]/35 dark:border-[#4A4037] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg hover:border-[#2A231E] active:scale-[0.99] transition-all cursor-pointer"
+                      className="w-full h-9 text-xs font-medium text-[#4B4C46] dark:text-[#BFBEB6] border border-[#282828]/35 dark:border-[#44453D] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none hover:border-[#282828] active:scale-[0.99] transition-all cursor-pointer"
                     >
                       Reset Default Workspace
                     </button>
@@ -957,7 +1041,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                       <button
                         type="button"
                         onClick={() => setConfirmReset(false)}
-                        className="flex-1 h-9 text-xs font-medium border border-[#DDD5CB] dark:border-[#3A332D] bg-[#F4F0EB] dark:bg-[#26221E] rounded-lg active:scale-95 transition-all cursor-pointer"
+                        className="flex-1 h-9 text-xs font-medium border border-[#BDBCB4] dark:border-[#35362F] bg-[#F3F2EB] dark:bg-[#23241F] rounded-none active:scale-95 transition-all cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -967,7 +1051,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
                           props.onResetWorkspace();
                           setConfirmReset(false);
                         }}
-                        className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] rounded-lg hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                        className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 text-xs font-medium bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] rounded-none hover:opacity-90 active:scale-95 transition-all cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
                         <span>Confirm Reset</span>
@@ -980,18 +1064,18 @@ export function ControlSidebar(props: ControlSidebarProps) {
           </div>
 
           {/* Right Live Interactive Workspace Preview */}
-          <div className="hidden md:flex w-[240px] shrink-0 border-l border-[#E2DBD1] dark:border-[#332D28] bg-[#F4F0EB]/65 dark:bg-[#171412] p-4 flex-col justify-between gap-3">
+          <div className="hidden md:flex w-[240px] shrink-0 border-l border-[#CFCEC5] dark:border-[#2D2E29] bg-[#F3F2EB]/65 dark:bg-[#151611] p-4 flex-col justify-between gap-3">
             <div className="flex-1 min-h-0 flex flex-col">
-              <div className="text-[11px] font-medium text-[#7A6C60] dark:text-[#A89D92] mb-2">
+              <div className="text-[11px] font-medium text-[#686962] dark:text-[#A1A098] mb-2">
                 Live Grid Preview
               </div>
 
-              <div className="flex-1 min-h-[210px] rounded-xl border-[1.5px] border-[#2A231E]/80 dark:border-[#4A4037] bg-[#FAF8F5] dark:bg-[#211D1A] p-2 flex flex-col">
+              <div className="flex-1 min-h-[210px] rounded-none border-[1.5px] border-[#282828]/80 dark:border-[#44453D] bg-[#F7F6F0] dark:bg-[#20211D] p-2 flex flex-col">
                 <div
-                  className="flex-1 min-h-0 grid rounded-md overflow-hidden"
+                  className="flex-1 min-h-0 grid rounded-none overflow-hidden"
                   style={{
                     gap: `${currentGapPx}px`,
-                    backgroundColor: workspace.layout.highContrastDividers ? '#2A231E' : '#DDD5CB',
+                    backgroundColor: workspace.layout.highContrastDividers ? '#282828' : '#BDBCB4',
                     gridTemplateColumns: colWeights.map((w) => `minmax(0, ${w}fr)`).join(' '),
                     gridAutoRows: 'minmax(0, 1fr)',
                   }}
@@ -1037,22 +1121,22 @@ export function ControlSidebar(props: ControlSidebarProps) {
                         title={`Cell ${idx + 1} · ${c.title || 'Empty'}${canPreviewDrag ? ' (drag to swap)' : ''}`}
                         className={`relative flex flex-col text-left p-1.5 transition-all duration-150 cursor-pointer overflow-hidden ${
                           isOver
-                            ? 'bg-[#E4DDD4] dark:bg-[#3A332D] ring-2 ring-inset ring-[#2A231E] dark:ring-[#F4F0EB]'
+                            ? 'bg-[#E0DFD7] dark:bg-[#35362F] ring-2 ring-inset ring-[#282828] dark:ring-[#F3F2EB]'
                             : active
-                              ? 'bg-[#EFEAE4] dark:bg-[#2E2924] ring-1 ring-inset ring-[#2A231E] dark:ring-[#F4F0EB]'
-                              : 'bg-[#FAF8F5] dark:bg-[#211D1A] hover:bg-[#F4F0EB] dark:hover:bg-[#292420]'
+                              ? 'bg-[#EEEEE6] dark:bg-[#2A2B25] ring-1 ring-inset ring-[#282828] dark:ring-[#F3F2EB]'
+                              : 'bg-[#F7F6F0] dark:bg-[#20211D] hover:bg-[#F3F2EB] dark:hover:bg-[#292A23]'
                         } ${previewDragId === c.id ? 'opacity-50' : ''}`}
                       >
                         {workspace.layout.showCellHeaders && (
-                          <div className="h-1.5 w-full rounded-xs bg-[#DDD5CB] dark:bg-[#3A332D] mb-1 shrink-0" />
+                          <div className="h-1.5 w-full rounded-none bg-[#BDBCB4] dark:bg-[#35362F] mb-1 shrink-0" />
                         )}
                         <div className="flex items-center justify-between gap-1">
-                          <span className="font-display text-[10px] font-semibold tabular-nums text-[#2A231E] dark:text-[#F4F0EB]">
+                          <span className="font-display text-[10px] font-semibold tabular-nums text-[#282828] dark:text-[#F3F2EB]">
                             {idx + 1}
                           </span>
-                          {c.locked && <Lock className="w-2.5 h-2.5 text-[#7A6C60]" />}
+                          {c.locked && <Lock className="w-2.5 h-2.5 text-[#686962]" />}
                         </div>
-                        <span className="mt-auto text-[9px] text-[#7A6C60] dark:text-[#A89D92] truncate w-full">
+                        <span className="mt-auto text-[9px] text-[#686962] dark:text-[#A1A098] truncate w-full">
                           {c.title || 'Empty'}
                         </span>
                       </button>
@@ -1064,7 +1148,7 @@ export function ControlSidebar(props: ControlSidebarProps) {
 
             <div className="flex justify-end">
               <div
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border-[1.5px] border-[#2A231E]/75 dark:border-[#6E6054] bg-[#FAF8F5] dark:bg-[#26221E] text-[11px] font-medium text-[#2A231E] dark:text-[#F4F0EB] transition-transform duration-200 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-none border-[1.5px] border-[#282828]/75 dark:border-[#575952] bg-[#F7F6F0] dark:bg-[#23241F] text-[11px] font-medium text-[#282828] dark:text-[#F3F2EB] transition-transform duration-200 ${
                   props.justSaved ? 'scale-[1.03]' : 'scale-100'
                 }`}
               >

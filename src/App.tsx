@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  Home,
+  RefreshCw,
   ArrowLeftRight,
   Check,
   GripHorizontal,
@@ -21,12 +22,16 @@ import {
   type GridPresetItem,
 } from './data/presets';
 import { BrowserCell, type CellNavActions } from './components/BrowserCell';
+import { DraftCursor } from './components/DraftCursor';
+import { DraftConfirmation } from './components/DraftConfirmation';
+import { reloadAllPanes, returnAllPanesHome, returnPaneHome, duplicatePane, closePane, reopenClosedPane, saveNamedWorkspace, restoreWorkspace } from './data/workspaceActions';
 import { ControlSidebar, type SidebarSectionKey } from './components/ControlSidebar';
 import type {
   BookmarkItem,
   CellItem,
   GridLayoutConfig,
   SearchEngine,
+  SavedWorkspace,
   ThemePreference,
   WorkspaceState,
 } from './types';
@@ -147,6 +152,12 @@ export default function App() {
     yPct?: number;
     fixedCorner?: boolean;
   } | null>(null);
+  const [refreshActionsOpen, setRefreshActionsOpen] = useState(false);
+  const [pendingHomeReset, setPendingHomeReset] = useState(false);
+  const [pendingWorkspace, setPendingWorkspace] = useState<SavedWorkspace | null>(null);
+  const [pendingSavedDeletion, setPendingSavedDeletion] = useState<SavedWorkspace | null>(null);
+  const [storageFailed, setStorageFailed] = useState(false);
+  useEffect(() => setRefreshActionsOpen(false), [bubbleMenu?.key]);
   const [pendingDeleteCellId, setPendingDeleteCellId] = useState<string | null>(null);
   const [checkingEmbedIds, setCheckingEmbedIds] = useState<Record<string, boolean>>({});
   const [arrangeMode, setArrangeMode] = useState(false);
@@ -222,8 +233,9 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(workspace));
+      setStorageFailed(false);
     } catch {
-      // ignore
+      setStorageFailed(true);
     }
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
@@ -380,8 +392,15 @@ export default function App() {
     const handleMessage = (event: MessageEvent) => {
       const data = event.data;
       if (!data || typeof data !== 'object' || typeof data.cellId !== 'string') return;
+      // Only the actual sandboxed proxy frame for this pane can send navigation messages.
+      // An unrelated website or sibling frame must not control another pane.
+      const proxyFrame = document.querySelector<HTMLIFrameElement>(
+        `section[data-cell-id="${CSS.escape(data.cellId)}"] iframe[src^="/api/proxy?"]`,
+      );
+      if (!proxyFrame || event.source !== proxyFrame.contentWindow || event.origin !== 'null') return;
 
-      if (data.type === 'PANEGRID_NAVIGATE' && typeof data.url === 'string') {
+      if (data.type === 'PANEGRID_NAVIGATE' && typeof data.url === 'string' &&
+          data.url.length <= 8192 && /^https?:\/\//i.test(data.url)) {
         navigateCell(data.cellId, data.url);
       } else if (data.type === 'PANEGRID_LOADED' && typeof data.title === 'string') {
         setWorkspace((prev) => ({
@@ -408,8 +427,16 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (pendingDeleteCellId) {
+        if (pendingWorkspace) {
+          setPendingWorkspace(null);
+        } else if (pendingSavedDeletion) {
+          setPendingSavedDeletion(null);
+        } else if (pendingHomeReset) {
+          setPendingHomeReset(false);
+        } else if (pendingDeleteCellId) {
           setPendingDeleteCellId(null);
+        } else if (refreshActionsOpen) {
+          setRefreshActionsOpen(false);
         } else if (bubbleMenu) {
           setBubbleMenu(null);
         } else if (settingsOpen) {
@@ -423,7 +450,7 @@ export default function App() {
         return;
       }
 
-      if (settingsOpen || pendingDeleteCellId) return;
+      if (settingsOpen || pendingDeleteCellId || pendingHomeReset || pendingWorkspace || pendingSavedDeletion) return;
       const t = e.target as HTMLElement | null;
       const tag = t?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || t?.isContentEditable) {
@@ -453,7 +480,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expandedCellId, settingsOpen, bubbleMenu, pendingDeleteCellId, selectedCellId]);
+  }, [expandedCellId, settingsOpen, bubbleMenu, pendingDeleteCellId, pendingHomeReset, pendingWorkspace, pendingSavedDeletion, refreshActionsOpen, selectedCellId, arrangeMode]);
 
   const handleSelectGridPreset = (preset: GridPresetItem) => {
     setWorkspace((prev) => {
@@ -630,11 +657,13 @@ export default function App() {
     }
   };
 
-  const handleReloadAll = () => {
-    setWorkspace((prev) => ({
-      ...prev,
-      cells: prev.cells.map((c) => (c.url ? { ...c, refreshKey: c.refreshKey + 1 } : c)),
-    }));
+  const handleReloadAll = () => setWorkspace(reloadAllPanes);
+  const handleAllPanesHome = () => {
+    setWorkspace(returnAllPanesHome);
+    setPendingHomeReset(false);
+    setBubbleMenu(null);
+    setExpandedCellId(null);
+    setCheckingEmbedIds({});
   };
 
   const handleChangeCellZoom = (cellId: string, zoom: number) => {
@@ -664,41 +693,41 @@ export default function App() {
     const cellId = pendingDeleteCellId;
     setPendingDeleteCellId(null);
     setBubbleMenu(null);
-    setWorkspace((prev) => {
-      const nextCells = prev.cells.filter((c) => c.id !== cellId);
-      const count = nextCells.length;
-      const cols = count === 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : 4;
-      const rows = Math.min(4, Math.ceil(count / cols));
-      const remainderSlots = rows * cols - count;
-      const balanced = nextCells.map((c, idx) =>
-        idx === count - 1 && remainderSlots > 0
-          ? { ...c, colSpan: Math.min(cols, 1 + remainderSlots), rowSpan: 1 }
-          : { ...c, colSpan: 1, rowSpan: 1 },
-      );
-      return {
-        ...prev,
-        layout: {
-          ...prev.layout,
-          rows,
-          cols,
-          colWeights: Array.from({ length: cols }, () => 1),
-          rowWeights: Array.from({ length: rows }, () => 1),
-        },
-        cells: balanced,
-      };
-    });
+    setWorkspace(prev => closePane(prev, cellId));
     if (expandedCellId === cellId) setExpandedCellId(null);
   };
 
-  const handleClearCell = (cellId: string) => {
-    setWorkspace((prev) => ({
-      ...prev,
-      cells: prev.cells.map((c) =>
-        c.id === cellId && !c.locked
-          ? { ...c, url: '', title: 'Empty', history: [], historyIndex: -1 }
-          : c,
-      ),
-    }));
+  const newPaneId = () => createCell(0).id;
+
+  const handleDuplicatePane = (id: string) => {
+    const newId = newPaneId();
+    setWorkspace(prev => duplicatePane(prev, id, newId));
+    setSelectedCellId(newId);
+    setExpandedCellId(null);
+  };
+
+  const handleReopenPane = () => {
+    const newId = newPaneId();
+    setWorkspace(prev => reopenClosedPane(prev, newId));
+    setSelectedCellId(newId);
+    setExpandedCellId(null);
+  };
+
+  const handleRestoreWorkspace = () => {
+    if (!pendingWorkspace) return;
+    setWorkspace(prev => restoreWorkspace(prev, pendingWorkspace, newPaneId));
+    setExpandedCellId(null);
+    setCheckingEmbedIds({});
+    setBubbleMenu(null);
+    setArrangeMode(false);
+    setTapSwapSourceId(null);
+    setPendingWorkspace(null);
+    setSettingsOpen(false);
+  };
+
+  const handleCellHome = (cellId: string) => {
+    setSelectedCellId(cellId);
+    setWorkspace(prev => returnPaneHome(prev, cellId));
   };
 
   const handleSwapCells = useCallback((sourceId: string, targetId: string) => {
@@ -884,7 +913,7 @@ export default function App() {
 
   const handleResetWorkspace = () => {
     const fresh = createInitialWorkspaceState();
-    setWorkspace(fresh);
+    setWorkspace(prev => ({ ...fresh, savedWorkspaces: prev.savedWorkspaces }));
     setSelectedCellId(fresh.cells[0]?.id || '');
     setExpandedCellId(null);
     setBubbleMenu(null);
@@ -1167,7 +1196,8 @@ export default function App() {
   const hasNoDividers = colBoundaries.length === 0 && (!workspace.layout.fitViewport || rowBoundaries.length === 0);
 
   return (
-    <div className="h-screen w-screen relative bg-[#E2DBD1] dark:bg-[#332D28] text-[#2A231E] dark:text-[#F4F0EB] overflow-hidden">
+    <div className="h-screen w-screen relative bg-[#AAA9A0] dark:bg-[#2D2E29] text-[#282828] dark:text-[#F3F2EB] overflow-hidden pg-drafting-workspace">
+      <DraftCursor reducedMotion={workspace.layout.reduceMotion} />
       {/* Single Upper-Right Settings Button */}
       <div
         className={`fixed z-40 group transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
@@ -1185,13 +1215,13 @@ export default function App() {
           title="Open Settings"
           className={`${
             showCellHeaders || expandedCell ? 'h-6 w-6' : 'h-7 w-7'
-          } inline-flex items-center justify-center rounded-lg bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] hover:bg-[#3F352E] dark:hover:bg-[#E7E0D8] active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2A231E] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FAF8F5] dark:focus-visible:ring-[#F4F0EB] dark:focus-visible:ring-offset-[#1C1917] shadow-sm transition-all duration-150 cursor-pointer`}
+          } inline-flex items-center justify-center rounded-none bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] hover:bg-[#373832] dark:hover:bg-[#E5E4DB] active:scale-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#282828] focus-visible:ring-offset-2 focus-visible:ring-offset-[#F7F6F0] dark:focus-visible:ring-[#F3F2EB] dark:focus-visible:ring-offset-[#1A1B17] shadow-sm transition-all duration-150 cursor-pointer`}
         >
           <Settings className="w-3.5 h-3.5 transition-transform duration-300 group-hover:rotate-45" />
         </button>
         <span
           role="tooltip"
-          className="pointer-events-none absolute top-full right-0 mt-1.5 px-2 py-1 rounded-md bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-[11px] font-medium whitespace-nowrap shadow-sm opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150"
+          className="pointer-events-none absolute top-full right-0 mt-1.5 px-2 py-1 rounded-md bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-[11px] font-medium whitespace-nowrap shadow-sm opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150"
         >
           Open Settings
         </span>
@@ -1208,8 +1238,8 @@ export default function App() {
           <div
             className={`grid w-full grid-cols-1 sm:[grid-template-columns:var(--pg-cols-tpl)] ${
               workspace.layout.highContrastDividers
-                ? 'bg-[#2A231E] dark:bg-[#8C7D70]'
-                : 'bg-[#E2DBD1] dark:bg-[#332D28]'
+                ? 'bg-[#282828] dark:bg-[#777870]'
+                : 'bg-[#AAA9A0] dark:bg-[#2D2E29]'
             } ${
               workspace.layout.fitViewport ? 'md:h-full md:[grid-template-rows:var(--pg-rows-tpl)]' : ''
             }`}
@@ -1262,6 +1292,7 @@ export default function App() {
                   onStartArrangeDrag={handleStartArrangeDrag}
                   onRegisterNavActions={registerNavActions}
                   onNavigate={navigateCell}
+                  onHome={handleCellHome}
                   onBack={handleBack}
                   onForward={handleForward}
                   onReload={handleReload}
@@ -1304,8 +1335,8 @@ export default function App() {
                   <div
                     className={`w-[2px] h-full transition-colors duration-150 ${
                       isActive
-                        ? 'bg-[#2A231E] dark:bg-[#F4F0EB]'
-                        : 'bg-transparent group-hover:bg-[#2A231E] dark:group-hover:bg-[#F4F0EB]'
+                        ? 'bg-[#282828] dark:bg-[#F3F2EB]'
+                        : 'bg-transparent group-hover:bg-[#282828] dark:group-hover:bg-[#F3F2EB]'
                     }`}
                   />
                   {has1DOnlyColOrbs && (
@@ -1323,8 +1354,8 @@ export default function App() {
                           : 'opacity-100'
                       } ${
                         isActive || orbOpen
-                          ? 'scale-110 bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                          : 'bg-[#FAF8F5]/95 dark:bg-[#26221E]/95 border-[#D6CDC2] dark:border-[#443C35] text-[#6E6054] dark:text-[#C5BBB0] hover:scale-110 hover:bg-[#2A231E] hover:text-[#FAF8F5] hover:border-[#2A231E] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917]'
+                          ? 'scale-110 bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                          : 'bg-[#F7F6F0]/95 dark:bg-[#23241F]/95 border-[#BFBEB6] dark:border-[#44453D] text-[#575952] dark:text-[#C5C4BB] hover:scale-110 hover:bg-[#282828] hover:text-[#F7F6F0] hover:border-[#282828] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17]'
                       }`}
                     >
                       <Move className={`w-3.5 h-3.5 transition-transform duration-200 ${orbOpen ? 'rotate-45' : ''}`} />
@@ -1356,8 +1387,8 @@ export default function App() {
                       <div
                         className={`h-[2px] w-full transition-colors duration-150 ${
                           isActive
-                            ? 'bg-[#2A231E] dark:bg-[#F4F0EB]'
-                            : 'bg-transparent group-hover:bg-[#2A231E] dark:group-hover:bg-[#F4F0EB]'
+                            ? 'bg-[#282828] dark:bg-[#F3F2EB]'
+                            : 'bg-transparent group-hover:bg-[#282828] dark:group-hover:bg-[#F3F2EB]'
                         }`}
                       />
                       {has1DOnlyRowOrbs && (
@@ -1375,8 +1406,8 @@ export default function App() {
                               : 'opacity-100'
                           } ${
                             isActive || orbOpen
-                              ? 'scale-110 bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                              : 'bg-[#FAF8F5]/95 dark:bg-[#26221E]/95 border-[#D6CDC2] dark:border-[#443C35] text-[#6E6054] dark:text-[#C5BBB0] hover:scale-110 hover:bg-[#2A231E] hover:text-[#FAF8F5] hover:border-[#2A231E] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917]'
+                              ? 'scale-110 bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                              : 'bg-[#F7F6F0]/95 dark:bg-[#23241F]/95 border-[#BFBEB6] dark:border-[#44453D] text-[#575952] dark:text-[#C5C4BB] hover:scale-110 hover:bg-[#282828] hover:text-[#F7F6F0] hover:border-[#282828] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17]'
                           }`}
                         >
                           <Move className={`w-3.5 h-3.5 transition-transform duration-200 ${orbOpen ? 'rotate-45' : ''}`} />
@@ -1413,14 +1444,14 @@ export default function App() {
                           left: `calc(${colPct}% - 14px)`,
                           top: `calc(${rowPct}% - 14px)`,
                         }}
-                        className={`hidden md:flex items-center justify-center absolute w-[28px] h-[28px] rounded-full z-30 border cursor-move touch-none select-none transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2A231E] dark:focus-visible:ring-[#F4F0EB] ${
+                        className={`hidden md:flex items-center justify-center absolute w-[28px] h-[28px] rounded-full z-30 border cursor-move touch-none select-none transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#282828] dark:focus-visible:ring-[#F3F2EB] ${
                           autoHideOrbs && !isActive && !orbOpen
                             ? 'opacity-20 hover:opacity-100'
                             : 'opacity-100'
                         } ${
                           isActive || orbOpen
-                            ? 'scale-110 bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] shadow-md ring-4 ring-[#2A231E]/10 dark:ring-[#F4F0EB]/15'
-                            : 'bg-[#FAF8F5]/95 dark:bg-[#26221E]/95 border-[#D6CDC2] dark:border-[#443C35] text-[#6E6054] dark:text-[#C5BBB0] shadow-sm hover:scale-110 hover:bg-[#2A231E] hover:text-[#FAF8F5] hover:border-[#2A231E] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917] dark:hover:border-[#F4F0EB]'
+                            ? 'scale-110 bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] shadow-md ring-4 ring-[#282828]/10 dark:ring-[#F3F2EB]/15'
+                            : 'bg-[#F7F6F0]/95 dark:bg-[#23241F]/95 border-[#BFBEB6] dark:border-[#44453D] text-[#575952] dark:text-[#C5C4BB] shadow-sm hover:scale-110 hover:bg-[#282828] hover:text-[#F7F6F0] hover:border-[#282828] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17] dark:hover:border-[#F3F2EB]'
                         }`}
                       >
                         <Move className={`w-3.5 h-3.5 transition-transform duration-200 ${orbOpen ? 'rotate-45' : ''}`} />
@@ -1446,8 +1477,8 @@ export default function App() {
                   hasNoDividers ? 'flex' : 'flex md:hidden'
                 } fixed bottom-3.5 right-3.5 z-30 w-8 h-8 rounded-full border items-center justify-center shadow-sm transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-95 cursor-pointer ${
                   bubbleMenu?.key === 'corner'
-                    ? 'scale-110 bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                    : 'bg-[#FAF8F5]/95 dark:bg-[#26221E]/95 border-[#D6CDC2] dark:border-[#443C35] text-[#6E6054] dark:text-[#C5BBB0] hover:scale-105 hover:bg-[#2A231E] hover:text-[#FAF8F5]'
+                    ? 'scale-110 bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                    : 'bg-[#F7F6F0]/95 dark:bg-[#23241F]/95 border-[#BFBEB6] dark:border-[#44453D] text-[#575952] dark:text-[#C5C4BB] hover:scale-105 hover:bg-[#282828] hover:text-[#F7F6F0]'
                 }`}
               >
                 <GripHorizontal className="w-4 h-4" />
@@ -1461,8 +1492,8 @@ export default function App() {
                   bubbleMenu.fixedCorner
                     ? { right: '1.875rem', bottom: '1.875rem' }
                     : {
-                        left: `${Math.min(92, Math.max(8, bubbleMenu.xPct ?? 50))}%`,
-                        top: `${Math.min(88, Math.max(12, bubbleMenu.yPct ?? 50))}%`,
+                        left: `clamp(65px, ${Math.min(92, Math.max(8, bubbleMenu.xPct ?? 50))}%, calc(100% - 105px))`,
+                        top: `clamp(65px, ${Math.min(88, Math.max(12, bubbleMenu.yPct ?? 50))}%, calc(100% - 110px))`,
                       }
                 }
                 className="fixed md:absolute z-[35] w-0 h-0 pointer-events-none"
@@ -1484,12 +1515,12 @@ export default function App() {
                   }}
                   className={`group/b pointer-events-auto absolute w-9 h-9 rounded-full border shadow-md inline-flex items-center justify-center animate-pg-bubble transition-colors duration-150 active:scale-90 cursor-pointer ${
                     showCellHeaders
-                      ? 'bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                      : 'bg-[#FAF8F5] dark:bg-[#26221E] border-[#DDD5CB] dark:border-[#443C35] text-[#2A231E] dark:text-[#F4F0EB] hover:bg-[#2A231E] hover:text-[#FAF8F5] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917]'
+                      ? 'bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                      : 'bg-[#F7F6F0] dark:bg-[#23241F] border-[#BDBCB4] dark:border-[#44453D] text-[#282828] dark:text-[#F3F2EB] hover:bg-[#282828] hover:text-[#F7F6F0] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17]'
                   }`}
                 >
                   <PanelTop className="w-4 h-4" />
-                  <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
+                  <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
                     {showCellHeaders ? 'Hide Bars' : 'Show Bars'}
                   </span>
                 </button>
@@ -1513,41 +1544,65 @@ export default function App() {
                     }}
                     className={`group/b pointer-events-auto absolute w-9 h-9 rounded-full border shadow-md inline-flex items-center justify-center animate-pg-bubble transition-colors duration-150 active:scale-90 cursor-pointer ${
                       arrangeMode
-                        ? 'bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                        : 'bg-[#FAF8F5] dark:bg-[#26221E] border-[#DDD5CB] dark:border-[#443C35] text-[#2A231E] dark:text-[#F4F0EB] hover:bg-[#2A231E] hover:text-[#FAF8F5] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917]'
+                        ? 'bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                        : 'bg-[#F7F6F0] dark:bg-[#23241F] border-[#BDBCB4] dark:border-[#44453D] text-[#282828] dark:text-[#F3F2EB] hover:bg-[#282828] hover:text-[#F7F6F0] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17]'
                     }`}
                   >
                     <ArrowLeftRight className="w-4 h-4" />
-                    <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
+                    <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
                       {arrangeMode ? 'Done Swap' : 'Swap Cells'}
                     </span>
                   </button>
                 )}
 
-                {/* Bubble 3: Reload All */}
+                {/* Bubble 3: Refresh options, with two child action circles. */}
                 <button
                   type="button"
-                  title="Reload all cells"
-                  aria-label="Reload all cells"
-                  onClick={() => {
-                    handleReloadAll();
-                    setBubbleMenu(null);
-                  }}
+                  title="Reload / home actions"
+                  aria-label="Reload and home actions"
+                  aria-expanded={refreshActionsOpen}
+                  onClick={() => setRefreshActionsOpen((open) => !open)}
                   style={{
                     animationDelay: '50ms',
                     transform: bubbleMenu.fixedCorner
                       ? 'translate(calc(-50% - 36px), calc(-50% - 36px))'
-                      : workspace.cells.length > 1
-                        ? 'translate(calc(-50% + 28px), calc(-50% + 39px))'
-                        : 'translate(calc(-50% + 46px), -50%)',
+                      : 'translate(calc(-50% + 28px), calc(-50% + 39px))',
                   }}
-                  className="group/b pointer-events-auto absolute w-9 h-9 rounded-full border border-[#DDD5CB] dark:border-[#443C35] bg-[#FAF8F5] dark:bg-[#26221E] text-[#2A231E] dark:text-[#F4F0EB] shadow-md inline-flex items-center justify-center animate-pg-bubble hover:bg-[#2A231E] hover:text-[#FAF8F5] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917] transition-colors duration-150 active:scale-90 cursor-pointer"
+                  className="pg-refresh-orb group/b pointer-events-auto absolute w-9 h-9 rounded-full border shadow-md inline-flex items-center justify-center animate-pg-bubble transition-colors duration-150 cursor-pointer"
                 >
                   <RotateCw className="w-4 h-4" />
-                  <span className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
-                    Reload All
-                  </span>
+                  <span className="pg-orb-label">Reload / Home</span>
                 </button>
+
+                {refreshActionsOpen && (
+                  <>
+                    <button type="button" aria-label="Reload all cells" title="Reload all websites in their current panes"
+                      onClick={() => { handleReloadAll(); setBubbleMenu(null); }}
+                      style={{
+                        transform: bubbleMenu.fixedCorner
+                          ? 'translate(calc(-50% - 36px), calc(-50% - 89px))'
+                          : 'translate(calc(-50% + 81px), calc(-50% + 39px))',
+                      }}
+                      className="pg-refresh-child group/b pointer-events-auto absolute w-9 h-9 rounded-full border inline-flex items-center justify-center animate-pg-bubble cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span className="pg-orb-label">Reload All</span>
+                    </button>
+                    <button type="button" aria-label="Return all cells to homepage" title="Return all cells to their PaneGrid homepage"
+                      onClick={() => { setBubbleMenu(null); setPendingHomeReset(true); }}
+                      style={{
+                        animationDelay:'25ms',
+                        transform: bubbleMenu.fixedCorner
+                          ? 'translate(calc(-50% - 89px), calc(-50% - 89px))'
+                          : 'translate(calc(-50% + 28px), calc(-50% + 92px))',
+                      }}
+                      className="pg-refresh-child group/b pointer-events-auto absolute w-9 h-9 rounded-full border inline-flex items-center justify-center animate-pg-bubble cursor-pointer"
+                    >
+                      <Home className="w-4 h-4" />
+                      <span className="pg-orb-label">All Home</span>
+                    </button>
+                  </>
+                )}
 
                 {/* Bubble 4: Add Cell */}
                 <button
@@ -1567,10 +1622,10 @@ export default function App() {
                         ? 'translate(calc(-50% - 28px), calc(-50% + 39px))'
                         : 'translate(-50%, calc(-50% + 46px))',
                   }}
-                  className="group/b pointer-events-auto absolute w-9 h-9 rounded-full border border-[#DDD5CB] dark:border-[#443C35] bg-[#FAF8F5] dark:bg-[#26221E] text-[#2A231E] dark:text-[#F4F0EB] shadow-md inline-flex items-center justify-center animate-pg-bubble hover:bg-[#2A231E] hover:text-[#FAF8F5] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917] disabled:opacity-40 transition-colors duration-150 active:scale-90 cursor-pointer"
+                  className="group/b pointer-events-auto absolute w-9 h-9 rounded-full border border-[#BDBCB4] dark:border-[#44453D] bg-[#F7F6F0] dark:bg-[#23241F] text-[#282828] dark:text-[#F3F2EB] shadow-md inline-flex items-center justify-center animate-pg-bubble hover:bg-[#282828] hover:text-[#F7F6F0] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17] disabled:opacity-40 transition-colors duration-150 active:scale-90 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  <span className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
+                  <span className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
                     Add Cell
                   </span>
                 </button>
@@ -1592,10 +1647,10 @@ export default function App() {
                         ? 'translate(calc(-50% - 46px), calc(-50% - 15px))'
                         : 'translate(calc(-50% - 46px), -50%)',
                   }}
-                  className="group/b pointer-events-auto absolute w-9 h-9 rounded-full border border-[#DDD5CB] dark:border-[#443C35] bg-[#FAF8F5] dark:bg-[#26221E] text-[#2A231E] dark:text-[#F4F0EB] shadow-md inline-flex items-center justify-center animate-pg-bubble hover:bg-[#2A231E] hover:text-[#FAF8F5] dark:hover:bg-[#F4F0EB] dark:hover:text-[#1C1917] transition-colors duration-150 active:scale-90 cursor-pointer"
+                  className="group/b pointer-events-auto absolute w-9 h-9 rounded-full border border-[#BDBCB4] dark:border-[#44453D] bg-[#F7F6F0] dark:bg-[#23241F] text-[#282828] dark:text-[#F3F2EB] shadow-md inline-flex items-center justify-center animate-pg-bubble hover:bg-[#282828] hover:text-[#F7F6F0] dark:hover:bg-[#F3F2EB] dark:hover:text-[#1A1B17] transition-colors duration-150 active:scale-90 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
+                  <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-[10px] font-medium whitespace-nowrap opacity-0 group-hover/b:opacity-100 transition-opacity duration-150 shadow-xs">
                     Equalize
                   </span>
                 </button>
@@ -1604,7 +1659,7 @@ export default function App() {
 
             {/* Floating Done Bar while Swap / Arrange Mode is active */}
             {arrangeMode && workspace.cells.length > 1 && (
-              <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[36] flex items-center gap-2.5 pl-3 pr-1.5 py-1.5 rounded-xl border-[1.5px] border-[#2A231E] dark:border-[#6E6054] bg-[#FAF8F5] dark:bg-[#1E1A17] text-[#2A231E] dark:text-[#F4F0EB] shadow-xl animate-pg-panel">
+              <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[36] flex items-center gap-2.5 pl-3 pr-1.5 py-1.5 rounded-xl border-[1.5px] border-[#282828] dark:border-[#575952] bg-[#F7F6F0] dark:bg-[#1E1F1A] text-[#282828] dark:text-[#F3F2EB] shadow-xl animate-pg-panel">
                 <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                 <span className="text-xs font-medium whitespace-nowrap">
                   Drag or tap two cells to swap
@@ -1615,7 +1670,7 @@ export default function App() {
                     setArrangeMode(false);
                     setTapSwapSourceId(null);
                   }}
-                  className="h-7 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-xs font-medium hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                  className="h-7 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] text-xs font-medium hover:opacity-90 active:scale-95 transition-all cursor-pointer"
                 >
                   <Check className="w-3 h-3 stroke-[2.5]" />
                   <span>Done</span>
@@ -1625,64 +1680,58 @@ export default function App() {
           </div>
       </main>
 
-      {/* Delete Cell Warning Dialog */}
+      {/* Confirmation sheets use the same drafting design as Settings. */}
       {pendingDeleteCell && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-cell-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#2A231E]/35 p-4 transition-opacity duration-150"
-          onClick={() => setPendingDeleteCellId(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs bg-[#FAF8F5] dark:bg-[#1E1A17] border border-[#E2DBD1] dark:border-[#332D28] rounded-xl p-5 shadow-2xl animate-pg-modal"
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-full bg-[#EFEAE4] dark:bg-[#2B2622] border border-[#DDD5CB] dark:border-[#3A332D] text-[#B45309] dark:text-[#F59E0B] flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h2
-                  id="delete-cell-title"
-                  className="font-display text-sm font-semibold text-[#2A231E] dark:text-[#F4F0EB]"
-                >
-                  Delete Cell {pendingDeleteIndex + 1}?
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-[#7A6C60] dark:text-[#A89D92] break-words">
-                  {pendingDeleteCell.url
-                    ? `This will remove "${pendingDeleteCell.title || extractDomainLabel(pendingDeleteCell.url)}" and its current session from the grid.`
-                    : 'This will remove the cell from your grid layout.'}
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPendingDeleteCellId(null)}
-                className="h-8 px-3.5 rounded-lg border border-[#DDD5CB] dark:border-[#3A332D] bg-[#F4F0EB] dark:bg-[#26221E] text-xs font-medium text-[#4A3F36] dark:text-[#E2DBD1] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] active:scale-95 transition-all duration-150 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmRemoveCell}
-                className="h-8 px-4 rounded-lg bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-xs font-medium hover:opacity-90 active:scale-95 transition-all duration-150 cursor-pointer"
-              >
-                OK
-              </button>
-            </div>
-          </div>
-        </div>
+        <DraftConfirmation
+          id="delete-cell"
+          code={`CELL / ${String(pendingDeleteIndex + 1).padStart(2, '0')}`}
+          title={`Delete Cell ${pendingDeleteIndex + 1}?`}
+          description={pendingDeleteCell.url
+            ? `This will remove "${pendingDeleteCell.title || extractDomainLabel(pendingDeleteCell.url)}" from your grid. Recover its URL and history in Settings → Cells.`
+            : 'This will remove the cell from your grid layout. Reopen it from Settings → Cells.'}
+          confirmLabel="Delete"
+          onCancel={() => setPendingDeleteCellId(null)}
+          onConfirm={handleConfirmRemoveCell}
+        />
+      )}
+      {pendingHomeReset && (
+        <DraftConfirmation
+          id="home-all-cells"
+          code="WORKSPACE / HOME"
+          title="Return all cells to homepage?"
+          description="Every visible pane will return to its empty homepage. Your grid layout, bookmarks and previous URLs are kept. Use Back to restore a page."
+          confirmLabel="Return Home"
+          icon={<Home size={21} strokeWidth={1.7} />}
+          onCancel={() => setPendingHomeReset(false)}
+          onConfirm={handleAllPanesHome}
+        />
+      )}
+
+      {pendingWorkspace && (
+        <DraftConfirmation id="restore-workspace" code="WORKSPACE / RESTORE"
+          title={`Open "${pendingWorkspace.name}"?`}
+          description="This replaces the visible grid with your saved pages and layout. Bookmarks and browser preferences stay unchanged. Undo the switch from Settings → Workspaces."
+          confirmLabel="Open workspace" onCancel={() => setPendingWorkspace(null)}
+          onConfirm={handleRestoreWorkspace} />
+      )}
+      {pendingSavedDeletion && (
+        <DraftConfirmation id="delete-workspace" code="WORKSPACE / DELETE"
+          title={`Delete "${pendingSavedDeletion.name}"?`}
+          description="This removes only the saved layout. Your current grid and bookmarks stay unchanged."
+          confirmLabel="Delete" onCancel={() => setPendingSavedDeletion(null)}
+          onConfirm={() => {
+            setWorkspace(prev => ({ ...prev, savedWorkspaces: (prev.savedWorkspaces || []).filter(item => item.id !== pendingSavedDeletion.id) }));
+            setPendingSavedDeletion(null);
+          }} />
       )}
 
       {/* Floating Drag Ghost while Swapping Cells */}
       {dragSwap && (
         <div
           style={{ left: dragSwap.x + 14, top: dragSwap.y + 14 }}
-          className="fixed z-50 pointer-events-none px-2.5 py-1.5 rounded-xl border-[1.5px] border-[#2A231E] dark:border-[#F4F0EB] bg-[#FAF8F5] dark:bg-[#211D1A] text-[#2A231E] dark:text-[#F4F0EB] shadow-xl flex items-center gap-2 text-xs font-medium"
+          className="fixed z-50 pointer-events-none px-2.5 py-1.5 rounded-xl border-[1.5px] border-[#282828] dark:border-[#F3F2EB] bg-[#F7F6F0] dark:bg-[#20211D] text-[#282828] dark:text-[#F3F2EB] shadow-xl flex items-center gap-2 text-xs font-medium"
         >
-          <span className="w-5 h-5 inline-flex items-center justify-center rounded-md bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] font-display text-[11px] font-semibold tabular-nums">
+          <span className="w-5 h-5 inline-flex items-center justify-center rounded-md bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17] font-display text-[11px] font-semibold tabular-nums">
             {dragSwap.index + 1}
           </span>
           <span className="max-w-[160px] truncate">{dragSwap.title}</span>
@@ -1692,7 +1741,7 @@ export default function App() {
       {/* Centered Editorial Settings Modal */}
       <div
         aria-hidden={!settingsOpen}
-        className={`fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#2A231E]/30 backdrop-blur-[2px] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6 bg-[#282828]/30 backdrop-blur-[2px] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           settingsOpen ? 'opacity-100 pointer-events-auto visible' : 'opacity-0 pointer-events-none invisible'
         }`}
         onClick={() => setSettingsOpen(false)}
@@ -1743,6 +1792,15 @@ export default function App() {
             }}
             onReloadCell={handleReload}
             onRemoveCell={requestRemoveCell}
+            onDuplicatePane={handleDuplicatePane}
+            onReopenPane={handleReopenPane}
+            onSaveWorkspace={(name) => {
+              const id = newPaneId();
+              setWorkspace(prev => saveNamedWorkspace(prev, name, id));
+            }}
+            onLoadWorkspace={setPendingWorkspace}
+            onDeleteWorkspace={setPendingSavedDeletion}
+            storageFailed={storageFailed}
             onSaveCellBookmark={handleSaveCellBookmark}
             onAddCustomBookmark={handleAddCustomBookmark}
             onLoadBookmarkToActive={handleLoadBookmarkToActive}

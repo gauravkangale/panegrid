@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BookmarkItem, CellItem, SearchEngine } from '../types';
+import { inPaneResultsUrl } from '../data/presets';
 
 export interface CellNavActions {
   goBack: () => void;
@@ -42,6 +43,7 @@ interface BrowserCellProps {
   onStartArrangeDrag?: (cellId: string, e: React.PointerEvent) => void;
   onRegisterNavActions?: (cellId: string, actions: CellNavActions | null) => void;
   onNavigate: (cellId: string, url: string) => void;
+  onHome: (cellId: string) => void;
   onBack: (cellId: string) => void;
   onForward: (cellId: string) => void;
   onReload: (cellId: string) => void;
@@ -73,6 +75,7 @@ export function BrowserCell({
   onStartArrangeDrag,
   onRegisterNavActions,
   onNavigate,
+  onHome,
   onBack,
   onForward,
   onReload,
@@ -243,12 +246,44 @@ export function BrowserCell({
         ? cell.url
         : '';
 
+  // Top-level navigation uses the browser's own authenticated session.
+  // Never transfer account cookies into an iframe or the proxy.
+  const providerLink = (() => {
+    try {
+      const u = new URL(cell.url);
+      const host = u.hostname.toLowerCase();
+      if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
+        const match = /^\/embed\/([A-Za-z0-9_-]{11})$/.exec(u.pathname);
+        if (match) {
+          const watch = new URL('https://www.youtube.com/watch');
+          watch.searchParams.set('v', match[1]);
+          const start = u.searchParams.get('start');
+          if (start) watch.searchParams.set('t', start);
+          return { label: 'YOUTUBE', url: watch.href, isYouTube: true };
+        }
+        return { label: 'YOUTUBE', url: u.href, isYouTube: true };
+      }
+      if (host === 'google.com' || host === 'www.google.com') {
+        u.searchParams.delete('igu');
+        return { label: 'GOOGLE', url: u.href, isYouTube: false };
+      }
+      if (host === 'www.bing.com' && u.pathname === '/search') return { label: 'BING', url: u.href, isYouTube: false };
+      if (host === 'html.duckduckgo.com' || host === 'duckduckgo.com') return { label: 'DUCKDUCKGO', url: u.href, isYouTube: false };
+    } catch {
+      // Not a provider page.
+    }
+    return null;
+  })();
+
+  const alternativeResultsUrl = inPaneResultsUrl(cell.url);
+
   const canArrangeCell = Boolean(arrangeMode && !isExpanded && canRemove && onStartArrangeDrag);
   const cellNumber = index + 1;
 
   return (
     <section
       data-cell-id={cell.id}
+      data-draft-selected={isSelected ? "true" : "false"}
       onMouseDown={(e) => {
         onSelect();
         if (e.button === 3) {
@@ -265,8 +300,8 @@ export function BrowserCell({
       style={isExpanded ? undefined : gridStyle}
       className={
         isExpanded
-          ? 'fixed inset-0 z-[32] flex flex-col bg-[#FAF8F5] dark:bg-[#211D1A] overflow-hidden'
-          : `relative flex flex-col bg-[#FAF8F5] dark:bg-[#211D1A] overflow-hidden min-h-0 h-full sm:[grid-column:var(--pg-col-span)] sm:[grid-row:var(--pg-row-span)] transition-[opacity,transform] duration-150 ${
+          ? 'fixed inset-0 z-[32] flex flex-col bg-[#F7F6F0] dark:bg-[#20211D] overflow-hidden'
+          : `relative flex flex-col bg-[#F7F6F0] dark:bg-[#20211D] overflow-hidden min-h-0 h-full sm:[grid-column:var(--pg-col-span)] sm:[grid-row:var(--pg-row-span)] transition-[opacity,transform] duration-150 ${
               isDragSource ? 'opacity-45 scale-[0.98]' : ''
             }`
       }
@@ -274,30 +309,34 @@ export function BrowserCell({
       {/* Collapsible Minimal Cell Bar */}
       {headerVisible && (
         <div
-          className={`relative h-9 shrink-0 px-2 border-b flex items-center gap-1.5 transition-colors ${
+          className={`pg-draft-cellbar relative h-9 shrink-0 px-2 border-b flex items-center gap-1.5 transition-colors ${
             reserveTopRightCorner || isExpanded ? 'pr-11' : ''
           } ${
             isSelected
-              ? 'bg-[#EFEAE4] dark:bg-[#2B2622] border-[#DDD5CB] dark:border-[#3A332D]'
-              : 'bg-[#FAF8F5] dark:bg-[#211D1A] border-[#E5DED5] dark:border-[#332D28]'
+              ? 'bg-[#EEEEE6] dark:bg-[#282922] border-[#BDBCB4] dark:border-[#35362F]'
+              : 'bg-[#F7F6F0] dark:bg-[#20211D] border-[#CFCEC5] dark:border-[#2D2E29]'
           }`}
         >
-          <span
-            className={`w-5 h-5 inline-flex items-center justify-center rounded-md font-display text-[11px] font-semibold tabular-nums shrink-0 ${
+          <button type="button"
+            onClick={() => onHome(cell.id)}
+            disabled={cell.locked}
+            aria-label={`Pane ${cellNumber} homepage`}
+            title={cell.locked ? 'Unlock the pane in Settings to return home' : 'Return this pane to homepage'}
+            className={`w-5 h-5 inline-flex items-center justify-center rounded-none font-display text-[11px] font-semibold tabular-nums shrink-0 cursor-pointer hover:ring-1 hover:ring-[#D9461B] focus-visible:outline-2 focus-visible:outline-[#D9461B] disabled:cursor-not-allowed ${
               isSelected
-                ? 'bg-[#2A231E] text-[#FAF8F5] dark:bg-[#F4F0EB] dark:text-[#1C1917]'
-                : 'bg-[#EAE3DA] text-[#5C4F44] dark:bg-[#2E2924] dark:text-[#C5BBB0]'
+                ? 'bg-[#282828] text-[#F7F6F0] dark:bg-[#F3F2EB] dark:text-[#1A1B17]'
+                : 'bg-[#E6E5DD] text-[#4B4C46] dark:bg-[#2A2B25] dark:text-[#C5C4BB]'
             }`}
           >
             {cellNumber}
-          </span>
+          </button>
 
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               disabled={!canGoBack || cell.locked}
               onClick={goBack}
-              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#2A231E] dark:text-[#F4F0EB] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] active:scale-90 disabled:opacity-25 disabled:pointer-events-none cursor-pointer transition-all duration-150"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#282828] dark:text-[#F3F2EB] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29] active:scale-90 disabled:opacity-25 disabled:pointer-events-none cursor-pointer transition-all duration-150"
               title="Back"
               aria-label="Back"
             >
@@ -307,7 +346,7 @@ export function BrowserCell({
               type="button"
               disabled={!canGoForward || cell.locked}
               onClick={goForward}
-              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#2A231E] dark:text-[#F4F0EB] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] active:scale-90 disabled:opacity-25 disabled:pointer-events-none cursor-pointer transition-all duration-150"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#282828] dark:text-[#F3F2EB] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29] active:scale-90 disabled:opacity-25 disabled:pointer-events-none cursor-pointer transition-all duration-150"
               title="Forward"
               aria-label="Forward"
             >
@@ -317,7 +356,7 @@ export function BrowserCell({
               type="button"
               disabled={!cell.url}
               onClick={reload}
-              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#2A231E] dark:text-[#F4F0EB] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] active:scale-90 disabled:opacity-25 disabled:pointer-events-none cursor-pointer transition-all duration-150"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#282828] dark:text-[#F3F2EB] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29] active:scale-90 disabled:opacity-25 disabled:pointer-events-none cursor-pointer transition-all duration-150"
               title="Reload"
               aria-label="Reload"
             >
@@ -332,10 +371,10 @@ export function BrowserCell({
               readOnly={cell.locked}
               onChange={(e) => setInputValue(e.target.value)}
               placeholder={`Search ${searchLabel} or URL...`}
-              className={`w-full h-6 px-2.5 text-[11px] font-mono rounded-full border transition-colors focus:outline-none ${
+              className={`w-full h-6 px-2.5 text-[11px] font-mono rounded-none border transition-colors focus:outline-none ${
                 cell.locked
-                  ? 'bg-[#EFEAE4] dark:bg-[#191614] border-[#E2DBD1] dark:border-[#332D28] text-[#96877B] cursor-not-allowed'
-                  : 'bg-[#F4F0EB] dark:bg-[#191614] border-[#DDD5CB] dark:border-[#3A332D] text-[#2A231E] dark:text-[#F4F0EB] placeholder:text-[#96877B] focus:bg-[#FAF8F5] dark:focus:bg-[#211D1A] focus:border-[#7A6C60] dark:focus:border-[#B5AAA0]'
+                  ? 'bg-[#EEEEE6] dark:bg-[#151611] border-[#AAA9A0] dark:border-[#2D2E29] text-[#686962] cursor-not-allowed'
+                  : 'bg-[#F3F2EB] dark:bg-[#151611] border-[#BDBCB4] dark:border-[#35362F] text-[#282828] dark:text-[#F3F2EB] placeholder:text-[#686962] focus:bg-[#F7F6F0] dark:focus:bg-[#20211D] focus:border-[#686962] dark:focus:border-[#A8A89F]'
               }`}
             />
           </form>
@@ -348,19 +387,19 @@ export function BrowserCell({
                   onClick={() => onToggleBookmark(cell)}
                   className={`h-6 w-6 inline-flex items-center justify-center rounded-full active:scale-90 transition-all duration-150 cursor-pointer ${
                     isBookmarked
-                      ? 'text-[#2A231E] dark:text-[#F4F0EB] bg-[#E4DDD4] dark:bg-[#3A332D]'
-                      : 'text-[#6E6054] dark:text-[#B5AAA0] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28]'
+                      ? 'text-[#282828] dark:text-[#F3F2EB] bg-[#E0DFD7] dark:bg-[#35362F]'
+                      : 'text-[#575952] dark:text-[#A8A89F] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29]'
                   }`}
                   title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
                 >
                   <Bookmark className="w-3 h-3" fill={isBookmarked ? 'currentColor' : 'none'} />
                 </button>
                 <a
-                  href={cell.url}
+                  href={providerLink?.url || cell.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#6E6054] dark:text-[#B5AAA0] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] hover:text-[#2A231E] dark:hover:text-[#F4F0EB] transition-colors"
-                  title="Open externally"
+                  className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#575952] dark:text-[#A8A89F] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29] hover:text-[#282828] dark:hover:text-[#F3F2EB] transition-colors"
+                  title="Open in browser using your normal session"
                 >
                   <ExternalLink className="w-3 h-3" />
                 </a>
@@ -373,7 +412,7 @@ export function BrowserCell({
                 e.stopPropagation();
                 onToggleExpand(cell.id);
               }}
-              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#6E6054] dark:text-[#B5AAA0] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] hover:text-[#2A231E] dark:hover:text-[#F4F0EB] active:scale-90 transition-all duration-150 cursor-pointer"
+              className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#575952] dark:text-[#A8A89F] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29] hover:text-[#282828] dark:hover:text-[#F3F2EB] active:scale-90 transition-all duration-150 cursor-pointer"
               title={isExpanded ? 'Restore' : 'Expand'}
             >
               {isExpanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
@@ -386,7 +425,7 @@ export function BrowserCell({
                   e.stopPropagation();
                   onRemove(cell.id);
                 }}
-                className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#8A7C70] hover:text-[#2A231E] dark:hover:text-[#F4F0EB] hover:bg-[#EAE3DA] dark:hover:bg-[#332D28] active:scale-90 transition-all duration-150 cursor-pointer"
+                className="h-6 w-6 inline-flex items-center justify-center rounded-full text-[#62635D] hover:text-[#282828] dark:hover:text-[#F3F2EB] hover:bg-[#E6E5DD] dark:hover:bg-[#2D2E29] active:scale-90 transition-all duration-150 cursor-pointer"
                 title="Delete cell"
               >
                 <X className="w-3 h-3" />
@@ -395,57 +434,74 @@ export function BrowserCell({
           </div>
 
           {isLoading && (
-            <div className="absolute bottom-0 left-0 right-0 h-[1.5px] bg-[#E5DED5] dark:bg-[#332D28] overflow-hidden">
-              <div className="h-full w-1/3 bg-[#7A6C60] dark:bg-[#D6CDC2] animate-pg-progress" />
+            <div className="absolute bottom-0 left-0 right-0 h-[1.5px] bg-[#CFCEC5] dark:bg-[#2D2E29] overflow-hidden">
+              <div className="h-full w-1/3 bg-[#686962] dark:bg-[#BFBEB6] animate-pg-progress" />
             </div>
           )}
         </div>
       )}
 
+      {providerLink && (
+        <div className="pg-draft-searchbar">
+          <span>{providerLink.label} / {providerLink.label === 'GOOGLE' ? 'EMBEDDED' : 'VIEW'}</span>
+          <div className="pg-provider-actions">
+            {alternativeResultsUrl && (
+              <button type="button" disabled={cell.locked} onClick={() => onNavigate(cell.id, alternativeResultsUrl)}
+                title="Search the same query using Bing so result links route through PaneGrid">
+                BING / IN-PANE <ArrowRight size={12} aria-hidden="true" />
+              </button>
+            )}
+          <a href={providerLink.url} target="_blank" rel="noopener noreferrer"
+             title="Open in your regular browser for sign-in or sites that block embedding">
+            {providerLink.isYouTube ? 'OPEN ON YOUTUBE' : 'OPEN IN BROWSER'} <ExternalLink size={12} aria-hidden="true" />
+          </a>
+          </div>
+        </div>
+      )}
+
       {/* Website Viewport */}
-      <div className="relative flex-1 min-h-0 bg-[#F4F0EB] dark:bg-[#1C1917] overflow-hidden">
+      <div className="relative flex-1 min-h-0 bg-[#F3F2EB] dark:bg-[#1A1B17] overflow-hidden">
         {!cell.url ? (
-          <div className="h-full w-full flex flex-col items-center justify-center p-5 text-center overflow-y-auto">
-            <div className="max-w-xs w-full animate-pg-panel">
-              <form onSubmit={handleSubmit} className="flex gap-1.5 mb-3.5">
-                <div className="relative flex-1">
-                  <Search className="w-3.5 h-3.5 text-[#8A7C70] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={inputValue}
-                    onChange={(e) => setInputValue(e.target.value)}
-                    placeholder={`Search ${searchLabel} or URL...`}
-                    className="w-full h-9 pl-8 pr-3 text-xs font-mono bg-[#FAF8F5] dark:bg-[#26221E] border border-[#DDD5CB] dark:border-[#3A332D] text-[#2A231E] dark:text-[#F4F0EB] placeholder:text-[#96877B] rounded-full focus:outline-none focus:border-[#7A6C60] dark:focus:border-[#B5AAA0] transition-colors"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="h-9 px-4 bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917] text-xs font-medium rounded-full hover:opacity-90 active:scale-95 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer"
-                >
-                  Go
+          <div className="pg-draft-sheet">
+            <div className="pg-draft-frame" aria-hidden="true">
+              <i /><i /><i /><i />
+            </div>
+            <div className="pg-draft-meta">
+              <span className="pg-draft-index">[{String(cellNumber).padStart(2, '0')}]</span>
+              <span className="pg-draft-status"><i aria-hidden="true" /> {isSelected ? 'ACTIVE PANE' : 'EMPTY PANE'}</span>
+            </div>
+            <div className="pg-draft-content animate-pg-panel">
+              <form onSubmit={handleSubmit} className="pg-draft-search">
+                <Search className="pg-draft-search-icon" size={16} strokeWidth={1.6} />
+                <input
+                  type="text"
+                  value={inputValue}
+                  readOnly={cell.locked}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  placeholder={`Search ${searchLabel} or enter URL`}
+                  aria-label={`Search ${searchLabel} or enter URL in pane ${cellNumber}`}
+                />
+                <button type="submit" disabled={cell.locked || !inputValue.trim()} aria-label="Go" title="Go" className="pg-draft-go">
+                  <span>GO</span><ArrowRight size={16} strokeWidth={1.7} />
                 </button>
               </form>
-
               {bookmarks.length > 0 && (
-                <div className="grid grid-cols-2 gap-1.5 text-left">
-                  {bookmarks.slice(0, 6).map((bm) => (
-                    <button
-                      key={bm.id}
-                      type="button"
-                      onClick={() => onNavigate(cell.id, bm.url)}
-                      className="px-3 py-2 bg-[#FAF8F5] dark:bg-[#26221E] border border-[#E2DBD1] dark:border-[#3A332D] hover:border-[#8C7D70] dark:hover:border-[#8C7D70] hover:-translate-y-0.5 active:scale-95 rounded-lg transition-all duration-150 text-left cursor-pointer"
-                    >
-                      <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB] truncate">
-                        {bm.title}
-                      </div>
-                    </button>
-                  ))}
+                <div className="pg-draft-bookmarks">
+                  <div className="pg-draft-bookmarklabel"><span>QUICK ACCESS</span><span>[{String(Math.min(bookmarks.length,6)).padStart(2, '0')}]</span></div>
+                  <div className="pg-draft-linkgrid">
+                    {bookmarks.slice(0, 6).map((bm, i) => (
+                      <button key={bm.id} type="button" disabled={cell.locked} onClick={() => onNavigate(cell.id, bm.url)} className="pg-draft-link" title={bm.title}>
+                        <span className="pg-draft-linkindex" aria-hidden="true">{String(i+1).padStart(2,'0')}</span><span className="pg-draft-linkarrow" aria-hidden="true">↗</span><span className="pg-draft-linkname">{bm.title}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
+            <div className="pg-draft-foot" aria-hidden="true"><span>PG / {String(cellNumber).padStart(2,'0')}</span><span>PANEGRID</span></div>
           </div>
         ) : isCheckingEmbed ? (
-          <div className="h-full w-full flex flex-col items-center justify-center bg-[#F4F0EB] dark:bg-[#1C1917] text-[#7A6C60] dark:text-[#A89D92] gap-2">
+          <div className="h-full w-full flex flex-col items-center justify-center bg-[#F3F2EB] dark:bg-[#1A1B17] text-[#686962] dark:text-[#A1A098] gap-2">
             <RotateCw className="w-4 h-4 animate-spin" />
             <span className="text-[11px] font-mono">Connecting…</span>
           </div>
@@ -483,32 +539,32 @@ export function BrowserCell({
             onPointerDown={(e) => onStartArrangeDrag?.(cell.id, e)}
             className={`absolute inset-0 z-20 flex flex-col items-center justify-center p-4 select-none touch-none cursor-grab active:cursor-grabbing backdrop-blur-[2px] transition-all duration-150 ${
               isDropTarget
-                ? 'bg-[#2A231E]/18 dark:bg-[#F4F0EB]/16 ring-2 ring-inset ring-[#2A231E] dark:ring-[#F4F0EB]'
+                ? 'bg-[#282828]/18 dark:bg-[#F3F2EB]/16 ring-2 ring-inset ring-[#282828] dark:ring-[#F3F2EB]'
                 : isTapSelected
-                  ? 'bg-[#EAE3DA]/85 dark:bg-[#2B2622]/85 ring-2 ring-inset ring-[#2A231E] dark:ring-[#F4F0EB]'
-                  : 'bg-[#FAF8F5]/76 dark:bg-[#1C1917]/76 hover:bg-[#EFEAE4]/86 dark:hover:bg-[#26221E]/86'
+                  ? 'bg-[#E6E5DD]/85 dark:bg-[#282922]/85 ring-2 ring-inset ring-[#282828] dark:ring-[#F3F2EB]'
+                  : 'bg-[#F7F6F0]/76 dark:bg-[#1A1B17]/76 hover:bg-[#EEEEE6]/86 dark:hover:bg-[#23241F]/86'
             }`}
           >
             <div className="max-w-[200px] w-full flex flex-col items-center text-center gap-2 pointer-events-none animate-pg-panel">
               <div
                 className={`w-9 h-9 rounded-xl border-[1.5px] flex items-center justify-center font-display text-sm font-semibold tabular-nums shadow-xs transition-transform duration-150 ${
                   isDropTarget || isTapSelected
-                    ? 'scale-105 bg-[#2A231E] dark:bg-[#F4F0EB] border-[#2A231E] dark:border-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                    : 'bg-[#FAF8F5] dark:bg-[#26221E] border-[#2A231E]/35 dark:border-[#6E6054] text-[#2A231E] dark:text-[#F4F0EB]'
+                    ? 'scale-105 bg-[#282828] dark:bg-[#F3F2EB] border-[#282828] dark:border-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                    : 'bg-[#F7F6F0] dark:bg-[#23241F] border-[#282828]/35 dark:border-[#575952] text-[#282828] dark:text-[#F3F2EB]'
                 }`}
               >
                 {cellNumber}
               </div>
-              <div className="text-xs font-medium text-[#2A231E] dark:text-[#F4F0EB] truncate max-w-full">
+              <div className="text-xs font-medium text-[#282828] dark:text-[#F3F2EB] truncate max-w-full">
                 {cell.title || 'Empty'}
               </div>
               <div
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium ${
                   isDropTarget
-                    ? 'bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
+                    ? 'bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
                     : isTapSelected
-                      ? 'bg-[#2A231E] dark:bg-[#F4F0EB] text-[#FAF8F5] dark:text-[#1C1917]'
-                      : 'bg-[#EFEAE4] dark:bg-[#2B2622] text-[#6E6054] dark:text-[#B5AAA0] border border-[#DDD5CB] dark:border-[#3A332D]'
+                      ? 'bg-[#282828] dark:bg-[#F3F2EB] text-[#F7F6F0] dark:text-[#1A1B17]'
+                      : 'bg-[#EEEEE6] dark:bg-[#282922] text-[#575952] dark:text-[#A8A89F] border border-[#BDBCB4] dark:border-[#35362F]'
                 }`}
               >
                 <ArrowLeftRight className="w-3 h-3 shrink-0" />
