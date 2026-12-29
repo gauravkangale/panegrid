@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { apiBase, isOwnedProxyFrame, proxyFrameUrl } from '../src/data/hosting';
 test('only owned Firebase origins use remote API; local and Render remain same-origin', () => {
- for (const origin of ['https://pad-67122.web.app','https://pad-67122.firebaseapp.com']) assert.equal(apiBase(origin),'https://panegrid.onrender.com');
+ for (const origin of ['https://pad-67122.web.app','https://pad-67122.firebaseapp.com','https://pg.grvua.me']) assert.equal(apiBase(origin),'https://panegrid.onrender.com');
  assert.equal(apiBase('http://localhost:3000'),''); assert.equal(apiBase('https://pad-67122.web.app.evil.com'),'');
 });
 test('sandbox bridge verifies exact API origin and path', () => {

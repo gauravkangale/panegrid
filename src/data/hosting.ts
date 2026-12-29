@@ -1,5 +1,5 @@
 // Only the owned Firebase origins use the existing public, sandboxed Render API.
-export const FIREBASE_ORIGINS = ['https://pad-67122.web.app', 'https://pad-67122.firebaseapp.com'] as const;
+export const FIREBASE_ORIGINS = ['https://pad-67122.web.app', 'https://pad-67122.firebaseapp.com', 'https://pg.grvua.me'] as const;
 export const RENDER_API = 'https://panegrid.onrender.com';
 export function apiBase(origin: string): string {
   return FIREBASE_ORIGINS.some(value => origin === value) ? RENDER_API : '';
