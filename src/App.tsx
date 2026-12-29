@@ -21,6 +21,7 @@ import {
   normalizeUrlInput,
   type GridPresetItem,
 } from './data/presets';
+import { apiBase, isOwnedProxyFrame } from './data/hosting';
 import { BrowserCell, type CellNavActions } from './components/BrowserCell';
 import { DraftCursor } from './components/DraftCursor';
 import { DraftConfirmation } from './components/DraftConfirmation';
@@ -302,8 +303,10 @@ export default function App() {
       return;
     }
 
-    setCheckingEmbedIds((prev) => ({ ...prev, [cellId]: true }));
-    fetch(`/api/can-embed?url=${encodeURIComponent(url)}`)
+    const base = apiBase(window.location.origin);
+    // On Firebase the direct iframe is usable while the remote preview check wakes.
+    if (!base) setCheckingEmbedIds((prev) => ({ ...prev, [cellId]: true }));
+    fetch(`${base}/api/can-embed?url=${encodeURIComponent(url)}`, {credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(base ? 45000 : 12000)})
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { direct?: boolean } | null) => {
         const canDirect = !data || data.direct !== false;
@@ -395,9 +398,9 @@ export default function App() {
       // Only the actual sandboxed proxy frame for this pane can send navigation messages.
       // An unrelated website or sibling frame must not control another pane.
       const proxyFrame = document.querySelector<HTMLIFrameElement>(
-        `section[data-cell-id="${CSS.escape(data.cellId)}"] iframe[src^="/api/proxy?"]`,
+        `section[data-cell-id="${CSS.escape(data.cellId)}"] iframe`,
       );
-      if (!proxyFrame || event.source !== proxyFrame.contentWindow || event.origin !== 'null') return;
+      if (!proxyFrame || !isOwnedProxyFrame(window.location.origin, proxyFrame.getAttribute('src') || '') || event.source !== proxyFrame.contentWindow || event.origin !== 'null') return;
 
       if (data.type === 'PANEGRID_NAVIGATE' && typeof data.url === 'string' &&
           data.url.length <= 8192 && /^https?:\/\//i.test(data.url)) {

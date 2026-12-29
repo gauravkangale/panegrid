@@ -2,7 +2,7 @@
 
 **A workspace, not another tab bar.**
 
-[Open PaneGrid ↗](https://panegrid.onrender.com/)
+[Open PaneGrid ↗](https://pad-67122.web.app/)
 
 <img width="1470" alt="PaneGrid four-pane homepage in the drafting theme" src="https://github.com/user-attachments/assets/dbaa1174-507f-4773-985f-6f38dab32b2c" />
 
@@ -38,4 +38,4 @@ npm run build
 npx tsx --test tests/*.test.ts
 ```
 
-> Some websites disable embedding or require sign-in in a regular browser. Use Open in Browser for those sites. The free hosted service may take a moment to wake after inactivity.
+> Some websites disable embedding or require sign-in in a regular browser. Use Open in Browser for those sites. The Firebase-hosted workspace loads without waiting for a server. Public page previews that require the sandboxed backend may briefly wait for the free preview service to wake. No credentials are sent to the preview service.

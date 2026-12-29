@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BookmarkItem, CellItem, SearchEngine } from '../types';
+import { proxyFrameUrl } from '../data/hosting';
 import { inPaneResultsUrl } from '../data/presets';
 
 export interface CellNavActions {
@@ -241,7 +242,7 @@ export function BrowserCell({
 
   const iframeSrc =
     cell.url && cell.mode === 'proxy'
-      ? `/api/proxy?url=${encodeURIComponent(cell.url)}&cellId=${encodeURIComponent(cell.id)}&rk=${cell.refreshKey}`
+      ? proxyFrameUrl(window.location.origin, cell.url, cell.id, cell.refreshKey)
       : cell.url && cell.mode === 'direct'
         ? cell.url
         : '';

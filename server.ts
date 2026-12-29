@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
+import { FIREBASE_ORIGINS } from './src/data/hosting.ts';
 import { MAX_BODY_BYTES, parseExternalUrl, resolvePublicAddress, safeFetch } from './src/server/safeFetch.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -905,6 +906,12 @@ async function startServer() {
   let requestCount = 0;
   let windowStarted = Date.now();
   app.use(['/api/can-embed', '/api/proxy'], (req, res, next) => {
+    // Only our hosted frontend may read the non-authenticated embeddability check.
+    const caller = req.headers.origin;
+    if (req.originalUrl.startsWith('/api/can-embed')) {
+      res.vary('Origin');
+      if (caller && FIREBASE_ORIGINS.some(origin => origin === caller)) res.setHeader('Access-Control-Allow-Origin', caller);
+    }
     if (Date.now() - windowStarted >= 60_000) { windowStarted = Date.now(); requestCount = 0; }
     if (activeRequests >= 12 || requestCount >= 180) {
       res.setHeader('Retry-After', '10');
@@ -926,7 +933,7 @@ async function startServer() {
         "default-src 'none'", `script-src 'nonce-${nonce}'`, "script-src-attr 'none'",
         "style-src 'unsafe-inline' https: http:", 'img-src https: http: data:',
         'font-src https: http: data:', "connect-src 'none'", "object-src 'none'",
-        "frame-src 'none'", "frame-ancestors 'self'", "form-action 'none'", 'base-uri https: http:',
+        "frame-src 'none'", `frame-ancestors 'self' ${FIREBASE_ORIGINS.join(' ')}`, "form-action 'none'", 'base-uri https: http:',
       ].join('; '));
     }
     proxyNonce.run(nonce, next);
