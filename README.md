@@ -2,7 +2,7 @@
 
 **A workspace, not another tab bar.**
 
-[Open PaneGrid ↗](https://pad-67122.web.app/)
+[Open PaneGrid ↗](https://pg.grvua.me/)
 
 <img width="1470" alt="PaneGrid four-pane homepage in the drafting theme" src="https://github.com/user-attachments/assets/dbaa1174-507f-4773-985f-6f38dab32b2c" />
 
